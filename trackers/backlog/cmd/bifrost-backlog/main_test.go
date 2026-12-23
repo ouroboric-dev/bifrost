@@ -5,6 +5,8 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -60,8 +62,12 @@ func TestRunRefusesABadRequest(t *testing.T) {
 }
 
 func TestRunUnsupportedOps(t *testing.T) {
-	for _, op := range []string{"get", "list", "add", "update", "delete"} {
-		code, out, _ := runWith(t, `{"version":1,"op":"`+op+`"}`)
+	scope := t.TempDir()
+	if err := os.WriteFile(filepath.Join(scope, "backlog.md"), []byte("# Backlog\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, op := range []string{"add", "update", "delete"} {
+		code, out, _ := runWith(t, `{"version":1,"op":"`+op+`","target":{"scope":"`+scope+`"}}`)
 		m := decode(t, out)
 		e, _ := m["error"].(map[string]any)
 		if code != 0 || e == nil || e["kind"] != "unsupported" || e["message"] != op+" is not built yet" {
