@@ -60,6 +60,15 @@ func add(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest, token string) gu
 			if is.Body == nil || lastLine(*is.Body) != marker {
 				continue
 			}
+			// An add that opened the issue and then failed to close it is finished by the retry.
+			if state != "open" && !isStateLabel(state, req.MappedStates) {
+				if cur, err := stateOf(is, req.MappedStates); err == nil && cur == "open" {
+					if fail := closeAs(c, repoPath, &is, state); fail != nil {
+						ans.Error = fail
+						return ans
+					}
+				}
+			}
 			return answerItem(ans, is, req)
 		}
 	}
@@ -87,14 +96,23 @@ func add(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest, token string) gu
 		return refuse(ans, gungnir.TrackerErrorUnreachable, "GitHub answered an issue this adapter cannot read")
 	}
 	if state == "closed:completed" || state == "closed:not_planned" {
-		reason := state[len("closed:"):]
-		if _, fail := c.patch(repoPath+"/issues/"+strconv.Itoa(is.Number), map[string]any{"state": "closed", "state_reason": reason}); fail != nil {
+		if fail := closeAs(c, repoPath, &is, state); fail != nil {
 			ans.Error = fail
 			return ans
 		}
-		is.State, is.StateReason = "closed", reason
 	}
 	return answerItem(ans, is, req)
+}
+
+// closeAs closes the issue with the reason of state, a closed:* word.
+func closeAs(c *client, repoPath string, is *wireIssue, state string) *gungnir.TrackerError {
+	reason := state[len("closed:"):]
+	patch := map[string]any{"state": "closed", "state_reason": reason}
+	if _, fail := c.patch(repoPath+"/issues/"+strconv.Itoa(is.Number), patch); fail != nil {
+		return fail
+	}
+	is.State, is.StateReason = "closed", reason
+	return nil
 }
 
 // answerItem answers an issue as get does.

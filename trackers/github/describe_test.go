@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -159,6 +160,25 @@ func TestRedirectOnSameHostIsFollowed(t *testing.T) {
 	f.Redirect("/repos/acme/old", f.URL()+"/repos/acme/shop")
 	if got := doDescribe(f.URL(), "acme/old", madeUpToken, nil).Public; got != "yes" {
 		t.Errorf("public %q", got)
+	}
+}
+
+func TestAtMostFiveRedirectsAreFollowed(t *testing.T) {
+	for hops, want := range map[int]string{5: "yes", 6: ""} {
+		f := fakegithub.New()
+		f.SetToken(madeUpToken)
+		f.AddRepo("acme", "shop", ptr(false))
+		next := "/repos/acme/shop"
+		for n := range hops {
+			path := "/repos/acme/hop" + strconv.Itoa(n)
+			f.Redirect(path, f.URL()+next)
+			next = path
+		}
+		name := "acme/" + strings.TrimPrefix(next, "/repos/acme/")
+		if got := doDescribe(f.URL(), name, madeUpToken, nil).Public; got != want {
+			t.Errorf("%d redirects: public %q, want %q", hops, got, want)
+		}
+		f.Close()
 	}
 }
 

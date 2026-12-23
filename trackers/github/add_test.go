@@ -128,6 +128,32 @@ func TestAdd(t *testing.T) {
 		}
 	})
 
+	t.Run("the same add again closes an issue whose close failed", func(t *testing.T) {
+		f := addFake(t)
+		f.AddIssue("acme", "shop", fakegithub.Issue{
+			Number: 2, NodeID: "n2", Title: "A title", State: "open", Body: str("x\n\n<!-- ygg-add-id=6131 -->"),
+		})
+		ans := doAdd(f.URL(), func(r *gungnir.TrackerRequest) { r.State = "closed:not_planned" })
+		if ans.Error != nil || ans.Item.State != "closed:not_planned" {
+			t.Fatalf("got %+v", ans)
+		}
+		if len(posts(f)) != 0 || patches(f) != 1 {
+			t.Errorf("%d posts, %d patches", len(posts(f)), patches(f))
+		}
+	})
+
+	t.Run("the same add again leaves an issue that has a state label", func(t *testing.T) {
+		f := addFake(t)
+		f.AddIssue("acme", "shop", fakegithub.Issue{
+			Number: 2, NodeID: "n2", Title: "A title", State: "open", Labels: []string{"ygg:ready"},
+			Body: str("x\n\n<!-- ygg-add-id=6131 -->"),
+		})
+		ans := doAdd(f.URL(), func(r *gungnir.TrackerRequest) { r.State = "closed:completed" })
+		if ans.Error != nil || ans.Item.State != "ygg:ready" || patches(f) != 0 {
+			t.Fatalf("got %+v, %d patches", ans, patches(f))
+		}
+	})
+
 	t.Run("closed:not_planned closes the issue with its reason", func(t *testing.T) {
 		f := addFake(t)
 		ans := doAdd(f.URL(), func(r *gungnir.TrackerRequest) { r.State = "closed:not_planned" })

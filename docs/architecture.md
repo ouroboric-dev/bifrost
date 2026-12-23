@@ -67,6 +67,7 @@ Bifrost holds Ouroboric's adapters between Yggdrasil and outside systems, one pr
 - It speaks Gungnir's tracker adapter protocol version 1. It is built from `trackers/github/cmd/bifrost-github`, and a project names it as `tracker.type: github`.
 - Scope (`target.scope`) is the repository as `owner/repo`, for example `acme/shop`. The `url` is the API base, for example `https://api.github.com`, which is the default when none is given.
 - A state is a label named in `mapped_states`, or `open`, `closed:completed` or `closed:not_planned`. A label not in `mapped_states` is never a state. An open issue with two state labels is invalid, and `list` leaves it out. Every request but describe needs `mapped_states` (B-575).
+- A repeated `add` with the same id opens nothing. If the item was to start closed and the issue it finds is still `open`, the adapter closes it, so that an `add` whose close failed is finished by its retry.
 - The key is `owner/repo#<number>` and the ref is the node id of the issue. The adapter fills `url` and `labels`.
 - `delete` needs a token with admin rights; without them it answers `unsupported`. Deleting cannot be undone.
 - The token comes only from `YGG_TRACKER_TOKEN`, and goes only to the host of the API base.

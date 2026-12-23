@@ -145,6 +145,9 @@ func TestUpdateState(t *testing.T) {
 		}
 		f2 := updateFake(t, fakegithub.Issue{State: "open", Labels: []string{"bug", "ygg:ready"}})
 		_ = doUpdate(f2.URL(), "acme/shop#5", "closed:not_planned", "")
+		if n := patches(f2); n != 1 {
+			t.Fatalf("%d patches", n)
+		}
 		for _, r := range f2.Requests() {
 			if r.Method == "PATCH" && r.Body != `{"labels":["bug"],"state":"closed","state_reason":"not_planned"}` {
 				t.Errorf("body %s", r.Body)
