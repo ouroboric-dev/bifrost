@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -46,12 +48,14 @@ type Fake struct {
 	token       string
 	rateLimited bool
 	redirects   map[string]string
+	failPages   map[int]bool
+	nextBase    string
 	requests    []Request
 }
 
 // New starts a fake. Close it when done.
 func New() *Fake {
-	f := &Fake{repos: map[string]repo{}, redirects: map[string]string{}}
+	f := &Fake{repos: map[string]repo{}, redirects: map[string]string{}, failPages: map[int]bool{}}
 	f.srv = httptest.NewServer(http.HandlerFunc(f.serve))
 	return f
 }
@@ -97,6 +101,20 @@ func (f *Fake) Redirect(path, location string) {
 	f.redirects[path] = location
 }
 
+// FailPage makes the issue list answer 500 for page n.
+func (f *Fake) FailPage(n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.failPages[n] = true
+}
+
+// SetNextBase makes the Link header of the issue list point its next page at base instead of the fake.
+func (f *Fake) SetNextBase(base string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.nextBase = base
+}
+
 // Requests returns every request received so far.
 func (f *Fake) Requests() []Request {
 	f.mu.Lock()
@@ -138,6 +156,12 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, body)
 		return
 	}
+	if r.Method == http.MethodGet && len(parts) == 4 && parts[0] == "repos" && parts[3] == "issues" {
+		if rp, ok := f.repos[parts[1]+"/"+parts[2]]; ok {
+			f.list(w, r, rp)
+			return
+		}
+	}
 	if r.Method == http.MethodGet && len(parts) == 5 && parts[0] == "repos" && parts[3] == "issues" {
 		n, err := strconv.Atoi(parts[4])
 		is, ok := f.repos[parts[1]+"/"+parts[2]].issues[n]
@@ -147,6 +171,54 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
+}
+
+// list serves one page of the issues, newest first, pull requests included.
+func (f *Fake) list(w http.ResponseWriter, r *http.Request, rp repo) {
+	q := r.URL.Query()
+	perPage, err := strconv.Atoi(q.Get("per_page"))
+	if err != nil || perPage < 1 {
+		perPage = 30
+	}
+	perPage = min(perPage, 100)
+	page, err := strconv.Atoi(q.Get("page"))
+	if err != nil || page < 1 {
+		page = 1
+	}
+	if f.failPages[page] {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"message": "boom"})
+		return
+	}
+	state := q.Get("state")
+	var all []Issue
+	for _, is := range rp.issues {
+		if state == "" || state == "open" || state == "closed" {
+			want := state
+			if want == "" {
+				want = "open"
+			}
+			if is.State != want {
+				continue
+			}
+		}
+		all = append(all, is)
+	}
+	sort.Slice(all, func(i, j int) bool { return all[i].Number > all[j].Number })
+	start := min((page-1)*perPage, len(all))
+	end := min(start+perPage, len(all))
+	out := []map[string]any{}
+	for _, is := range all[start:end] {
+		out = append(out, issueJSON(is))
+	}
+	if end < len(all) {
+		base := f.srv.URL
+		if f.nextBase != "" {
+			base = f.nextBase
+		}
+		next := url.Values{"state": {state}, "per_page": {strconv.Itoa(perPage)}, "page": {strconv.Itoa(page + 1)}}
+		w.Header().Set("Link", "<"+base+r.URL.Path+"?"+next.Encode()+">; rel=\"next\"")
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func issueJSON(is Issue) map[string]any {

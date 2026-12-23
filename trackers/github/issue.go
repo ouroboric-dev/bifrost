@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -158,5 +159,40 @@ func get(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest, token string) gu
 		return refuse(ans, gungnir.TrackerErrorInvalid, err.Error())
 	}
 	ans.Item = it
+	return ans
+}
+
+func list(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest, token string) gungnir.TrackerAnswer {
+	c, repoPath, bad := target(req, token)
+	if bad != nil {
+		ans.Error = bad
+		return ans
+	}
+	pages, fail := c.getAll(repoPath + "/issues?state=all&per_page=100")
+	if fail != nil {
+		ans.Error = fail
+		return ans
+	}
+	items := []gungnir.TrackerWireItem{}
+	for _, body := range pages {
+		var issues []wireIssue
+		if err := json.Unmarshal(body, &issues); err != nil {
+			return refuse(ans, gungnir.TrackerErrorUnreachable, "GitHub answered issues this adapter cannot read")
+		}
+		for _, is := range issues {
+			if len(is.PullRequest) > 0 && string(is.PullRequest) != "null" {
+				continue
+			}
+			it, err := item(is, req.Target.Scope+"#"+strconv.Itoa(is.Number), req.MappedStates)
+			if err != nil {
+				ans.LeftOut++
+				continue
+			}
+			if slices.Contains(req.States, it.State) {
+				items = append(items, *it)
+			}
+		}
+	}
+	ans.Items = items
 	return ans
 }

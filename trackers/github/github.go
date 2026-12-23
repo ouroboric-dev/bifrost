@@ -31,7 +31,9 @@ func Handle(req gungnir.TrackerRequest, token string) gungnir.TrackerAnswer {
 	switch req.Op {
 	case gungnir.TrackerOpGet:
 		return get(ans, req, token)
-	case gungnir.TrackerOpList, gungnir.TrackerOpAdd, gungnir.TrackerOpUpdate, gungnir.TrackerOpDelete:
+	case gungnir.TrackerOpList:
+		return list(ans, req, token)
+	case gungnir.TrackerOpAdd, gungnir.TrackerOpUpdate, gungnir.TrackerOpDelete:
 		return refuse(ans, gungnir.TrackerErrorUnsupported, fmt.Sprintf("the op %s is not built yet", string(req.Op)))
 	}
 	return refuse(ans, gungnir.TrackerErrorInvalid, fmt.Sprintf("the op %s is not known", string(req.Op)))

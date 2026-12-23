@@ -17,6 +17,7 @@ import (
 const (
 	maxResponse  = 10 << 20
 	maxRedirects = 5
+	maxPages     = 1000
 	maxMessage   = 200
 	timeout      = 30 * time.Second
 )
@@ -42,9 +43,63 @@ func newClient(base, token string) *client {
 
 // get sends GET <base><path> and returns the body of a 2xx answer, or the error to answer.
 func (c *client) get(path string) ([]byte, *gungnir.TrackerError) {
-	req, err := http.NewRequest(http.MethodGet, c.base+path, nil)
+	body, _, fail := c.fetch(c.base + path)
+	return body, fail
+}
+
+// getAll reads every page of a list: path first, then each rel="next" URL of the Link header.
+func (c *client) getAll(path string) ([][]byte, *gungnir.TrackerError) {
+	origin, err := url.Parse(c.base)
 	if err != nil {
 		return nil, &gungnir.TrackerError{Kind: gungnir.TrackerErrorInvalid, Message: "the request URL is not valid"}
+	}
+	var pages [][]byte
+	next := c.base + path
+	for next != "" {
+		if len(pages) == maxPages {
+			return nil, &gungnir.TrackerError{Kind: gungnir.TrackerErrorInvalid, Message: "the list has more than 1000 pages"}
+		}
+		body, link, fail := c.fetch(next)
+		if fail != nil {
+			return nil, fail
+		}
+		pages = append(pages, body)
+		next = nextLink(link)
+		if next == "" {
+			break
+		}
+		u, err := url.Parse(next)
+		if err != nil || u.Scheme != origin.Scheme || u.Host != origin.Host {
+			return nil, &gungnir.TrackerError{Kind: gungnir.TrackerErrorUnreachable, Message: "the next page is on another host"}
+		}
+	}
+	return pages, nil
+}
+
+// nextLink returns the rel="next" URL of Link headers, or "".
+func nextLink(values []string) string {
+	for _, v := range values {
+		for _, part := range strings.Split(v, ",") {
+			target, params, ok := strings.Cut(part, ">")
+			target = strings.TrimSpace(target)
+			if !ok || !strings.HasPrefix(target, "<") {
+				continue
+			}
+			for _, p := range strings.Split(params, ";") {
+				if strings.ReplaceAll(strings.TrimSpace(p), " ", "") == `rel="next"` {
+					return target[1:]
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// fetch sends GET to a full URL and returns the body and Link headers of a 2xx answer.
+func (c *client) fetch(target string) ([]byte, []string, *gungnir.TrackerError) {
+	req, err := http.NewRequest(http.MethodGet, target, nil)
+	if err != nil {
+		return nil, nil, &gungnir.TrackerError{Kind: gungnir.TrackerErrorInvalid, Message: "the request URL is not valid"}
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
@@ -54,17 +109,17 @@ func (c *client) get(path string) ([]byte, *gungnir.TrackerError) {
 	resp, err := c.http.Do(req)
 	if err != nil {
 		// err names the URL, never a header, but its text is not needed.
-		return nil, &gungnir.TrackerError{Kind: kindOf(nil, err), Message: "GitHub could not be reached"}
+		return nil, nil, &gungnir.TrackerError{Kind: kindOf(nil, err), Message: "GitHub could not be reached"}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
 	if err != nil || len(body) > maxResponse {
-		return nil, &gungnir.TrackerError{Kind: gungnir.TrackerErrorUnreachable, Message: "GitHub's answer could not be read"}
+		return nil, nil, &gungnir.TrackerError{Kind: gungnir.TrackerErrorUnreachable, Message: "GitHub's answer could not be read"}
 	}
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		return body, nil
+		return body, resp.Header.Values("Link"), nil
 	}
-	return nil, &gungnir.TrackerError{Kind: kindOf(resp, nil), Message: c.failure(resp.StatusCode, body)}
+	return nil, nil, &gungnir.TrackerError{Kind: kindOf(resp, nil), Message: c.failure(resp.StatusCode, body)}
 }
 
 // failure names the status code and at most 200 characters of GitHub's message.
