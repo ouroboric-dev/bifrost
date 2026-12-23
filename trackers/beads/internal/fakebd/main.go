@@ -127,6 +127,8 @@ func run(args []string) int {
 		return create(dbPath, db, args[1:])
 	case "update":
 		return update(dbPath, db, args[1:])
+	case "comments":
+		return comments(dbPath, db, args[1:])
 	case "delete":
 		return remove(dbPath, db, args[1:])
 	}
@@ -236,25 +238,96 @@ func create(dbPath string, db database, args []string) int {
 }
 
 func update(dbPath string, db database, args []string) int {
-	if len(args) != 2 || !strings.HasPrefix(args[1], "--status=") {
-		return fail(2, "fakebd: update takes an id and --status=<s>")
+	if len(args) < 2 {
+		return fail(2, "fakebd: update takes an id and flags")
 	}
-	status := strings.TrimPrefix(args[1], "--status=")
-	if !slices.Contains([]string{"open", "in_progress", "blocked", "deferred", "closed"}, status) && !slices.Contains(db.CustomStatuses, status) {
-		return fail(1, "Error: invalid status %q", status)
-	}
-	for i := range db.Issues {
-		if db.Issues[i].ID == args[0] {
-			db.Issues[i].Status = status
-			if code := save(dbPath, db); code != 0 {
-				return code
-			}
-			out, _ := json.Marshal([]issue{db.Issues[i]})
-			fmt.Println(string(out))
-			return 0
+	var title, desc, status *string
+	for _, a := range args[1:] {
+		name, val, ok := strings.Cut(a, "=")
+		if !ok {
+			return fail(2, "fakebd: update: flags take the form --flag=value, got %q", a)
+		}
+		switch name {
+		case "--title":
+			title = &val
+		case "--description":
+			desc = &val
+		case "--status":
+			status = &val
+		default:
+			return fail(2, "fakebd: update: unknown flag %s", name)
 		}
 	}
+	if status != nil && !slices.Contains([]string{"open", "in_progress", "blocked", "deferred", "closed"}, *status) && !slices.Contains(db.CustomStatuses, *status) {
+		return fail(1, "Error: invalid status %q", *status)
+	}
+	for i := range db.Issues {
+		if db.Issues[i].ID != args[0] {
+			continue
+		}
+		if status != nil && db.RefuseStatus {
+			return fail(1, "Error: status change refused by workflow rule")
+		}
+		if title != nil {
+			db.Issues[i].Title = *title
+		}
+		if desc != nil {
+			db.Issues[i].Description = *desc
+		}
+		if status != nil {
+			db.Issues[i].Status = *status
+		}
+		if code := save(dbPath, db); code != 0 {
+			return code
+		}
+		out, _ := json.Marshal([]issue{db.Issues[i]})
+		fmt.Println(string(out))
+		return 0
+	}
 	return fail(1, "Error: no issue found matching %q", args[0])
+}
+
+func comments(dbPath string, db database, args []string) int {
+	add := len(args) > 0 && args[0] == "add"
+	if add {
+		args = args[1:]
+	}
+	if len(args) != 1+btoi(add) {
+		return fail(2, "fakebd: comments takes an id (and a text with add)")
+	}
+	for i := range db.Issues {
+		if db.Issues[i].ID != args[0] {
+			continue
+		}
+		if !add {
+			out := db.Issues[i].Comments
+			if out == nil {
+				out = []comment{}
+			}
+			data, _ := json.Marshal(out)
+			fmt.Println(string(data))
+			return 0
+		}
+		if db.RefuseComments {
+			return fail(1, "Error: database is read-only")
+		}
+		c := comment{ID: len(db.Issues[i].Comments) + 1, Text: args[1]}
+		db.Issues[i].Comments = append(db.Issues[i].Comments, c)
+		if code := save(dbPath, db); code != 0 {
+			return code
+		}
+		data, _ := json.Marshal(c)
+		fmt.Println(string(data))
+		return 0
+	}
+	return fail(1, "Error: no issue found matching %q", args[0])
+}
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 func remove(dbPath string, db database, args []string) int {

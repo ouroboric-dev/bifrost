@@ -40,6 +40,9 @@ func Handle(req gungnir.TrackerRequest) gungnir.TrackerAnswer {
 		if req.Op == gungnir.TrackerOpAdd {
 			return add(ans, req)
 		}
+		if req.Op == gungnir.TrackerOpUpdate {
+			return update(ans, req)
+		}
 		return refuse(ans, gungnir.TrackerErrorUnsupported, string(req.Op)+" is not built yet")
 	}
 	return refuse(ans, gungnir.TrackerErrorInvalid, fmt.Sprintf("the op %s is not known", string(req.Op)))
@@ -175,4 +178,103 @@ func addAnswer(ans gungnir.TrackerAnswer, is bdIssue) gungnir.TrackerAnswer {
 	}
 	ans.Item = &item
 	return ans
+}
+
+const commentMarker = "<!-- ygg-comment-id: "
+
+type bdComment struct {
+	Text string `json:"text"`
+}
+
+func update(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest) gungnir.TrackerAnswer {
+	body := ""
+	if req.Body != nil {
+		body = *req.Body
+	}
+	switch {
+	case strings.ContainsAny(req.Title, "\x00\n\r"):
+		return refuse(ans, gungnir.TrackerErrorInvalid, "the title holds a NUL or a line break")
+	case req.Comment != "" && req.ID == "":
+		return refuse(ans, gungnir.TrackerErrorInvalid, "a comment needs an id")
+	case strings.Contains(body, "\x00"), strings.Contains(req.Comment, "\x00"), strings.Contains(req.ID, "\x00"):
+		return refuse(ans, gungnir.TrackerErrorInvalid, "the request holds a NUL byte")
+	}
+	scope := req.Target.Scope
+
+	out, fail := runBD(scope, "--json", "show", req.Key)
+	if fail != nil {
+		return refuse(ans, classify(fail, true), fail.msg)
+	}
+	shown, err := parseIssues(out)
+	if err != nil || len(shown) != 1 {
+		return refuse(ans, gungnir.TrackerErrorUnreachable, unreadableAdd)
+	}
+	if req.Expected != "" && shown[0].Status != req.Expected {
+		ans = refuse(ans, gungnir.TrackerErrorMoved,
+			fmt.Sprintf("%s is %s, not %s", req.Key, shown[0].Status, req.Expected))
+		ans.Error.State = shown[0].Status
+		return ans
+	}
+
+	args := []string{"--json", "update", req.Key}
+	if req.Title != "" {
+		args = append(args, "--title="+req.Title)
+	}
+	if req.Body != nil {
+		args = append(args, "--description="+body)
+	}
+	if req.State != "" {
+		args = append(args, "--status="+req.State)
+	}
+	if len(args) > 3 {
+		if _, fail = runBD(scope, args...); fail != nil {
+			kind := updateFailure(scope, req, fail)
+			if kind == gungnir.TrackerErrorUnknownState {
+				return refuse(ans, kind, "bd has no status "+req.State)
+			}
+			return refuse(ans, kind, fail.msg)
+		}
+	}
+
+	if req.Comment != "" {
+		if fail := addComment(scope, req); fail != nil {
+			return refuse(ans, gungnir.TrackerErrorUnreachable, fail.msg)
+		}
+	}
+	return ans
+}
+
+// updateFailure says what a failed bd update means.
+func updateFailure(scope string, req gungnir.TrackerRequest, fail *bdFailure) gungnir.TrackerErrorKind {
+	if req.State == "" || fail.missing {
+		return gungnir.TrackerErrorUnreachable
+	}
+	low := strings.ToLower(fail.msg)
+	if strings.Contains(low, "invalid status") || strings.Contains(low, "unknown status") {
+		return gungnir.TrackerErrorUnknownState
+	}
+	if _, again := runBD(scope, "--json", "show", req.Key); again == nil {
+		return gungnir.TrackerErrorTransitionRefused
+	}
+	return gungnir.TrackerErrorUnreachable
+}
+
+// addComment adds the comment unless one with the same id is there already.
+func addComment(scope string, req gungnir.TrackerRequest) *bdFailure {
+	marker := commentMarker + req.ID + " -->"
+	out, fail := runBD(scope, "--json", "comments", req.Key)
+	if fail != nil {
+		return fail
+	}
+	var have []bdComment
+	if err := json.Unmarshal(out, &have); err != nil {
+		return &bdFailure{msg: "bd comments answered output this adapter cannot read"}
+	}
+	for _, c := range have {
+		if c.Text == marker || strings.HasSuffix(c.Text, "\n"+marker) {
+			return nil
+		}
+	}
+	_, fail = runBD(scope, "--json", "comments", "add", req.Key, req.Comment+"\n"+marker)
+	return fail
 }
