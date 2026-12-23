@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-// Command fakebd is a stand-in for bd in tests: its database is one JSON file.
+// Command fakebd is a stand-in for bd in tests: its database is one JSON file. Where bd 1.4.2 behaves in a way
+// that matters to the adapter (the shape of show, errors on stdout, partial ids), it behaves the same.
 package main
 
 import (
@@ -124,6 +125,18 @@ func run(args []string) int {
 			return fail(2, "fakebd: unknown flag, a positional argument starting with - needs --")
 		}
 	}
+	// show, update and the listing of comments take a partial id; a comment write refuses one, and delete takes only
+	// the hash without the prefix.
+	if len(args) > 1 && (args[0] == "show" || args[0] == "update" || (args[0] == "comments" && args[1] != "add")) {
+		args[1] = resolve(db, args[1])
+	}
+	if len(args) > 1 && args[0] == "delete" {
+		for _, is := range db.Issues {
+			if _, hash, _ := strings.Cut(is.ID, "-"); hash == args[1] {
+				args[1] = is.ID
+			}
+		}
+	}
 	switch args[0] {
 	case "show":
 		return show(db, args[1:])
@@ -154,11 +167,49 @@ func show(db database, args []string) int {
 			return 0
 		}
 		is.Comments = nil
-		out, _ := json.Marshal([]issue{is})
-		fmt.Println(string(out))
+		fmt.Println(string(shown(is)))
 		return 0
 	}
 	return fail(1, "Error: no issue found matching %q", args[0])
+}
+
+// shown is an issue as show prints it: each dependency is the issue it points at, with the type beside its id.
+func shown(is issue) []byte {
+	deps := []map[string]string{}
+	for _, d := range is.Deps {
+		deps = append(deps, map[string]string{"id": d.DependsOnID, "dependency_type": d.Type})
+	}
+	is.Deps = nil
+	data, _ := json.Marshal(is)
+	var m map[string]any
+	_ = json.Unmarshal(data, &m)
+	if len(deps) > 0 {
+		m["dependencies"] = deps
+	}
+	out, _ := json.Marshal([]any{m})
+	return out
+}
+
+// resolve gives the whole id for a partial one, as bd does: the start of an id, or its hash without the prefix.
+func resolve(db database, id string) string {
+	found := []string{}
+	for _, is := range db.Issues {
+		if is.ID == id {
+			return id
+		}
+		_, hash, _ := strings.Cut(is.ID, "-")
+		if strings.HasPrefix(is.ID, id) || hash == id {
+			found = append(found, is.ID)
+		}
+	}
+	if len(found) == 1 {
+		return found[0]
+	}
+	if len(found) > 1 {
+		fmt.Fprintf(os.Stderr, "Error fetching %s: ambiguous issue ID: %q matches %d issues\n", id, id, len(found))
+		os.Exit(1)
+	}
+	return id
 }
 
 func list(db database, args []string) int {
@@ -290,7 +341,10 @@ func update(dbPath string, db database, args []string) int {
 		}
 	}
 	if status != nil && !slices.Contains([]string{"open", "in_progress", "blocked", "deferred", "closed"}, *status) && !slices.Contains(db.CustomStatuses, *status) {
-		return fail(1, "Error: invalid status %q", *status)
+		// bd says this one on standard output, as JSON, and nothing on standard error.
+		out, _ := json.Marshal(map[string]any{"error": fmt.Sprintf("invalid status %q", *status), "schema_version": 1})
+		fmt.Println(string(out))
+		return 1
 	}
 	for i := range db.Issues {
 		if db.Issues[i].ID != args[0] {

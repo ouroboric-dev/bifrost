@@ -59,21 +59,35 @@ func Encode(ans gungnir.TrackerAnswer) ([]byte, error) {
 }
 
 func get(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest) gungnir.TrackerAnswer {
-	const unreadable = "bd show answered output this adapter cannot read"
-	out, fail := runBD(req.Target.Scope, "--json", "show", "--", req.Key)
-	if fail != nil {
-		return refuse(ans, classify(fail, true), fail.msg)
+	is, failed := find(req.Target.Scope, req.Key)
+	if failed != nil {
+		return refuse(ans, failed.Kind, failed.Message)
 	}
-	issues, err := parseIssues(out)
-	if err != nil || len(issues) != 1 || issues[0].ID != req.Key {
-		return refuse(ans, gungnir.TrackerErrorUnreachable, unreadable)
-	}
-	item, err := issues[0].wire()
+	item, err := is.wire()
 	if err != nil {
-		return refuse(ans, gungnir.TrackerErrorUnreachable, unreadable)
+		return refuse(ans, gungnir.TrackerErrorUnreachable, unreadableShow)
 	}
 	ans.Item = &item
 	return ans
+}
+
+const unreadableShow = "bd show answered output this adapter cannot read"
+
+// find is the issue whose id is exactly key. bd also takes a part of an id, and so would read, change or delete
+// another issue than the one asked for.
+func find(scope, key string) (bdIssue, *gungnir.TrackerError) {
+	out, fail := runBD(scope, "--json", "show", "--", key)
+	if fail != nil {
+		return bdIssue{}, &gungnir.TrackerError{Kind: classify(fail, true), Message: fail.msg}
+	}
+	issues, err := parseIssues(out)
+	if err != nil || len(issues) != 1 || issues[0].ID == "" {
+		return bdIssue{}, &gungnir.TrackerError{Kind: gungnir.TrackerErrorUnreachable, Message: unreadableShow}
+	}
+	if issues[0].ID != key {
+		return bdIssue{}, &gungnir.TrackerError{Kind: gungnir.TrackerErrorNotFound, Message: "bd has no issue with the id " + key}
+	}
+	return issues[0], nil
 }
 
 const unreadableList = "bd list answered output this adapter cannot read"
@@ -193,6 +207,9 @@ func remove(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest) gungnir.Track
 	if req.Key == "" || strings.HasPrefix(req.Key, "-") || strings.Contains(req.Key, "\x00") {
 		return refuse(ans, gungnir.TrackerErrorInvalid, "the key is empty, starts with - or holds a NUL byte")
 	}
+	if _, failed := find(req.Target.Scope, req.Key); failed != nil {
+		return refuse(ans, failed.Kind, failed.Message)
+	}
 	if _, fail := runBD(req.Target.Scope, "--json", "delete", req.Key, "--force"); fail != nil {
 		return refuse(ans, classify(fail, true), fail.msg)
 	}
@@ -220,18 +237,15 @@ func update(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest) gungnir.Track
 	}
 	scope := req.Target.Scope
 
-	out, fail := runBD(scope, "--json", "show", "--", req.Key)
-	if fail != nil {
-		return refuse(ans, classify(fail, true), fail.msg)
+	shown, failed := find(scope, req.Key)
+	if failed != nil {
+		return refuse(ans, failed.Kind, failed.Message)
 	}
-	shown, err := parseIssues(out)
-	if err != nil || len(shown) != 1 {
-		return refuse(ans, gungnir.TrackerErrorUnreachable, unreadableAdd)
-	}
-	if req.Expected != "" && shown[0].Status != req.Expected {
+	var fail *bdFailure
+	if req.Expected != "" && shown.Status != req.Expected {
 		ans = refuse(ans, gungnir.TrackerErrorMoved,
-			fmt.Sprintf("%s is %s, not %s", req.Key, shown[0].Status, req.Expected))
-		ans.Error.State = shown[0].Status
+			fmt.Sprintf("%s is %s, not %s", req.Key, shown.Status, req.Expected))
+		ans.Error.State = shown.Status
 		return ans
 	}
 
@@ -279,7 +293,8 @@ func updateFailure(scope string, req gungnir.TrackerRequest, fail *bdFailure) gu
 	return gungnir.TrackerErrorUnreachable
 }
 
-// addComment adds the comment unless one with the same id is there already.
+// addComment adds the comment unless the last comment with this id already has this text. bd cannot edit a comment, so
+// other text under the same id is a further comment, and the last one is current. bd lists comments oldest first.
 func addComment(scope string, req gungnir.TrackerRequest) *bdFailure {
 	marker := commentMarker + req.ID + " -->"
 	out, fail := runBD(scope, "--json", "comments", "--", req.Key)
@@ -290,10 +305,14 @@ func addComment(scope string, req gungnir.TrackerRequest) *bdFailure {
 	if err := json.Unmarshal(out, &have); err != nil {
 		return &bdFailure{msg: "bd comments answered output this adapter cannot read"}
 	}
+	current := ""
 	for _, c := range have {
 		if c.Text == marker || strings.HasSuffix(c.Text, "\n"+marker) {
-			return nil
+			current = c.Text
 		}
+	}
+	if current == req.Comment+"\n"+marker {
+		return nil
 	}
 	_, fail = runBD(scope, "--json", "comments", "add", "--", req.Key, req.Comment+"\n"+marker)
 	return fail

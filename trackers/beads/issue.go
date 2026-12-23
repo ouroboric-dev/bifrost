@@ -11,10 +11,21 @@ import (
 	"github.com/ouroboric-dev/gungnir"
 )
 
+// bdDep is a dependency. list gives the link (issue_id, depends_on_id, type); show gives the issue it points at,
+// with its id and the dependency_type.
 type bdDep struct {
-	IssueID     string `json:"issue_id"`
-	DependsOnID string `json:"depends_on_id"`
-	Type        string `json:"type"`
+	DependsOnID    string `json:"depends_on_id"`
+	Type           string `json:"type"`
+	ID             string `json:"id"`
+	DependencyType string `json:"dependency_type"`
+}
+
+// target is the issue depended on, and the type of the dependency.
+func (d bdDep) target() (string, string) {
+	if d.DependsOnID != "" {
+		return d.DependsOnID, d.Type
+	}
+	return d.ID, d.DependencyType
 }
 
 // bdIssue is one issue as bd prints it.
@@ -60,12 +71,12 @@ func (b bdIssue) wire() (gungnir.TrackerWireItem, error) {
 		w.Priority = "P" + strconv.Itoa(*b.Priority)
 	}
 	for _, d := range b.Dependencies {
-		switch d.Type {
+		switch on, kind := d.target(); kind {
 		case "blocks":
-			w.DependsOn = append(w.DependsOn, d.DependsOnID)
+			w.DependsOn = append(w.DependsOn, on)
 		case "parent-child":
 			if w.Parent == "" {
-				w.Parent = d.DependsOnID
+				w.Parent = on
 			}
 		}
 	}

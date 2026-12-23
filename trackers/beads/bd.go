@@ -5,6 +5,7 @@ package beads
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -32,7 +33,8 @@ type bdFailure struct {
 func classify(f *bdFailure, hasKey bool) gungnir.TrackerErrorKind {
 	if hasKey && !f.missing {
 		low := strings.ToLower(f.msg)
-		if strings.Contains(low, "not found") || strings.Contains(low, "no issue found") {
+		if strings.Contains(low, "not found") || strings.Contains(low, "no issue found") ||
+			strings.Contains(low, "ambiguous issue id") {
 			return gungnir.TrackerErrorNotFound
 		}
 	}
@@ -93,11 +95,26 @@ func runBD(scope string, args ...string) ([]byte, *bdFailure) {
 	case err != nil:
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
-			return nil, &bdFailure{msg: oneLine(stderr.buf.String())}
+			return nil, &bdFailure{msg: oneLine(failureText(stderr.buf.String(), stdout.buf.Bytes()))}
 		}
 		return nil, &bdFailure{msg: oneLine("bd did not run: " + err.Error())}
 	}
 	return stdout.buf.Bytes(), nil
+}
+
+// failureText is what bd said about a failure: its standard error, or else the error of the JSON object that some
+// failures print on standard output alone.
+func failureText(stderr string, stdout []byte) string {
+	if strings.TrimSpace(stderr) != "" {
+		return stderr
+	}
+	var said struct {
+		Error string `json:"error"`
+	}
+	if json.Unmarshal(stdout, &said) != nil {
+		return ""
+	}
+	return said.Error
 }
 
 // oneLine makes bd's standard error one line of at most 500 bytes, without the token.
