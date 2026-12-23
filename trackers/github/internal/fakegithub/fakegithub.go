@@ -5,6 +5,7 @@ package fakegithub
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -19,6 +20,7 @@ type Request struct {
 	Method string
 	Path   string
 	Header http.Header
+	Body   string
 }
 
 // Issue is an issue or, with PullRequest set, a pull request of a fake repository.
@@ -47,6 +49,7 @@ type Fake struct {
 	repos       map[string]repo
 	token       string
 	rateLimited bool
+	refuseWrite bool
 	redirects   map[string]string
 	failPages   map[int]bool
 	nextBase    string
@@ -94,6 +97,13 @@ func (f *Fake) SetRateLimited(on bool) {
 	f.rateLimited = on
 }
 
+// SetWriteRefused makes every POST, PATCH and DELETE answer 403 as a token without write access does.
+func (f *Fake) SetWriteRefused(on bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.refuseWrite = on
+}
+
 // Redirect makes a GET of path answer 307 to location.
 func (f *Fake) Redirect(path, location string) {
 	f.mu.Lock()
@@ -125,7 +135,8 @@ func (f *Fake) Requests() []Request {
 func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.requests = append(f.requests, Request{Method: r.Method, Path: r.URL.Path, Header: r.Header.Clone()})
+	raw, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	f.requests = append(f.requests, Request{Method: r.Method, Path: r.URL.Path, Header: r.Header.Clone(), Body: string(raw)})
 	if loc, ok := f.redirects[r.URL.Path]; ok {
 		http.Redirect(w, r, loc, http.StatusTemporaryRedirect)
 		return
@@ -139,7 +150,15 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"message": "API rate limit exceeded"})
 		return
 	}
+	if f.refuseWrite && (r.Method == http.MethodPost || r.Method == http.MethodPatch || r.Method == http.MethodDelete) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"message": "Resource not accessible by integration"})
+		return
+	}
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	if r.Method == http.MethodPatch && len(parts) == 5 && parts[0] == "repos" && parts[3] == "issues" {
+		f.patch(w, parts, raw)
+		return
+	}
 	if r.Method == http.MethodGet && len(parts) == 3 && parts[0] == "repos" {
 		rp, ok := f.repos[parts[1]+"/"+parts[2]]
 		if !ok {
@@ -171,6 +190,52 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
+}
+
+// patch applies an issue update: labels replace the set; closing without a reason gives completed; reopening sets reopened.
+func (f *Fake) patch(w http.ResponseWriter, parts []string, raw []byte) {
+	rp := f.repos[parts[1]+"/"+parts[2]]
+	n, err := strconv.Atoi(parts[4])
+	is, ok := rp.issues[n]
+	if err != nil || !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
+		return
+	}
+	var in struct {
+		Title       *string   `json:"title"`
+		Body        *string   `json:"body"`
+		State       *string   `json:"state"`
+		StateReason *string   `json:"state_reason"`
+		Labels      *[]string `json:"labels"`
+	}
+	if err := json.Unmarshal(raw, &in); err != nil {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"message": "Problems parsing JSON"})
+		return
+	}
+	if in.Title != nil {
+		is.Title = *in.Title
+	}
+	if in.Body != nil {
+		is.Body = in.Body
+	}
+	if in.Labels != nil {
+		is.Labels = *in.Labels
+	}
+	if in.State != nil && *in.State != is.State {
+		is.State = *in.State
+		switch {
+		case is.State == "open":
+			is.StateReason = "reopened"
+		case in.StateReason != nil:
+			is.StateReason = *in.StateReason
+		default:
+			is.StateReason = "completed"
+		}
+	} else if in.State != nil && in.StateReason != nil && is.State == "closed" {
+		is.StateReason = *in.StateReason
+	}
+	rp.issues[n] = is
+	writeJSON(w, http.StatusOK, issueJSON(is))
 }
 
 // list serves one page of the issues, newest first, pull requests included.

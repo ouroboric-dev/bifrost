@@ -3,6 +3,7 @@
 package github
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -97,12 +98,34 @@ func nextLink(values []string) string {
 
 // fetch sends GET to a full URL and returns the body and Link headers of a 2xx answer.
 func (c *client) fetch(target string) ([]byte, []string, *gungnir.TrackerError) {
-	req, err := http.NewRequest(http.MethodGet, target, nil)
+	return c.send(http.MethodGet, target, nil)
+}
+
+// patch sends PATCH <base><path> with a JSON payload and returns the body of a 2xx answer.
+func (c *client) patch(path string, payload any) ([]byte, *gungnir.TrackerError) {
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return nil, &gungnir.TrackerError{Kind: gungnir.TrackerErrorInvalid, Message: "the update cannot be encoded"}
+	}
+	body, _, fail := c.send(http.MethodPatch, c.base+path, data)
+	return body, fail
+}
+
+// send sends one request to a full URL and returns the body and Link headers of a 2xx answer.
+func (c *client) send(method, target string, payload []byte) ([]byte, []string, *gungnir.TrackerError) {
+	var rd io.Reader
+	if payload != nil {
+		rd = bytes.NewReader(payload)
+	}
+	req, err := http.NewRequest(method, target, rd)
 	if err != nil {
 		return nil, nil, &gungnir.TrackerError{Kind: gungnir.TrackerErrorInvalid, Message: "the request URL is not valid"}
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	if c.token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.token)
 	}
