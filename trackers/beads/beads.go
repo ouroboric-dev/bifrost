@@ -6,6 +6,7 @@ package beads
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	"github.com/ouroboric-dev/gungnir"
 )
@@ -31,6 +32,9 @@ func Handle(req gungnir.TrackerRequest) gungnir.TrackerAnswer {
 		}
 		if req.Op == gungnir.TrackerOpGet {
 			return get(ans, req)
+		}
+		if req.Op == gungnir.TrackerOpList {
+			return list(ans, req)
 		}
 		return refuse(ans, gungnir.TrackerErrorUnsupported, string(req.Op)+" is not built yet")
 	}
@@ -62,5 +66,30 @@ func get(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest) gungnir.TrackerA
 		return refuse(ans, gungnir.TrackerErrorUnreachable, unreadable)
 	}
 	ans.Item = &item
+	return ans
+}
+
+const unreadableList = "bd list answered output this adapter cannot read"
+
+func list(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest) gungnir.TrackerAnswer {
+	out, fail := runBD(req.Target.Scope, "--json", "list", "--all", "--limit", "0")
+	if fail != nil {
+		return refuse(ans, classify(fail, false), fail.msg)
+	}
+	issues, err := parseIssues(out)
+	if err != nil {
+		return refuse(ans, gungnir.TrackerErrorUnreachable, unreadableList)
+	}
+	items := []gungnir.TrackerWireItem{}
+	for _, is := range issues {
+		item, err := is.wire()
+		if err != nil {
+			return refuse(ans, gungnir.TrackerErrorUnreachable, unreadableList)
+		}
+		if len(req.States) == 0 || slices.Contains(req.States, is.Status) {
+			items = append(items, item)
+		}
+	}
+	ans.Items = items
 	return ans
 }

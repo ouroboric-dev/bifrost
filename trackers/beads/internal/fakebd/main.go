@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 )
 
 type dep struct {
@@ -118,6 +119,8 @@ func run(args []string) int {
 	switch args[0] {
 	case "show":
 		return show(db, args[1:])
+	case "list":
+		return list(db, args[1:])
 	}
 	return fail(2, "fakebd: unknown command %s", args[0])
 }
@@ -140,4 +143,45 @@ func show(db database, args []string) int {
 		return 0
 	}
 	return fail(1, "Error: no issue found matching %q", args[0])
+}
+
+func list(db database, args []string) int {
+	all := false
+	limit := 50
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--all":
+			all = true
+		case "--limit":
+			i++
+			if i >= len(args) {
+				return fail(2, "fakebd: --limit needs a number")
+			}
+			n, err := strconv.Atoi(args[i])
+			if err != nil || n < 0 {
+				return fail(2, "fakebd: bad --limit %q", args[i])
+			}
+			limit = n
+		default:
+			return fail(2, "fakebd: list: unknown flag %s", args[i])
+		}
+	}
+	out := []issue{}
+	for _, is := range db.Issues {
+		if is.Title == "fakebd-garbage" {
+			fmt.Println("{not json")
+			return 0
+		}
+		if !all && is.Status == "closed" {
+			continue
+		}
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+		is.Comments = nil
+		out = append(out, is)
+	}
+	data, _ := json.Marshal(out)
+	fmt.Println(string(data))
+	return 0
 }
