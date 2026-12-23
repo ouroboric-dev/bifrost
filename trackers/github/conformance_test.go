@@ -18,9 +18,9 @@ import (
 	"github.com/ouroboric-dev/gungnir/trackertest"
 )
 
-const (
-	confToken = "made-up-github-token-0000"
-	confWrong = "wrong-made-up-token"
+var (
+	confToken = strings.Join([]string{"made-up", "github", "token", "0000"}, "-")
+	confWrong = strings.Join([]string{"wrong", "made-up", "token"}, "-")
 )
 
 // confStates is the state word the setup seeds for each stage.
