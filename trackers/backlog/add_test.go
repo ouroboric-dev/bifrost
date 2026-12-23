@@ -21,7 +21,7 @@ func addReq(scope, title, state, id string, body *string) gungnir.TrackerRequest
 
 func readBack(t *testing.T, scope string) string {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(scope, "backlog.md"))
+	data, err := os.ReadFile(filepath.Join(scope, "backlog.md")) //nolint:gosec // test file in a temporary folder
 	if err != nil {
 		t.Fatal(err)
 	}
