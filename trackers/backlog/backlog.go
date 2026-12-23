@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/ouroboric-dev/gungnir"
@@ -40,6 +41,8 @@ func Handle(req gungnir.TrackerRequest) gungnir.TrackerAnswer {
 			return get(ans, req, path, f)
 		case gungnir.TrackerOpList:
 			return list(ans, req, f)
+		case gungnir.TrackerOpAdd:
+			return add(ans, req, path, f)
 		}
 		return refuse(ans, gungnir.TrackerErrorUnsupported, string(req.Op)+" is not built yet")
 	}
@@ -175,4 +178,220 @@ func contains(list []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// writeFile replaces path with data through a temporary file in the same folder; the old file stays whole on error.
+func writeFile(path string, data []byte) (err error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".backlog.md.*")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			_ = tmp.Close()
+			_ = os.Remove(tmp.Name())
+		}
+	}()
+	if err = tmp.Chmod(info.Mode().Perm()); err != nil {
+		return err
+	}
+	if _, err = tmp.Write(data); err != nil {
+		return err
+	}
+	if err = tmp.Sync(); err != nil {
+		return err
+	}
+	if err = tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
+// checkBody returns why a body cannot be stored, or "".
+func checkBody(body string) string {
+	for _, l := range strings.Split(body, "\n") {
+		switch {
+		case strings.HasPrefix(l, "## "):
+			return "the body holds a line that starts with ## "
+		case strings.HasPrefix(l, "### "):
+			return "the body holds a line that starts with ### "
+		case hasPrefix(l, stagePrefixes):
+			return "the body holds a Stage line"
+		case hasPrefix(l, reportPrefixes):
+			return "the body holds a Report line"
+		case strings.Contains(l, "<!-- ygg-"):
+			return "the body holds a line that holds <!-- ygg-"
+		case l == bodyClose:
+			return "the body holds the line " + bodyClose
+		}
+	}
+	return ""
+}
+
+func hasPrefix(l string, prefixes []string) bool {
+	_, ok := prefixed(l, prefixes)
+	return ok
+}
+
+func key(n uint64) string { return fmt.Sprintf("B-%03d", n) }
+
+// nextIDLine finds the "Next id: B-<digits>" line before the first item heading.
+func nextIDLine(f *file) (line int, num uint64, ok bool) {
+	end := len(f.lines)
+	if len(f.items) > 0 {
+		end = f.items[0].start
+	}
+	for i := 0; i < end; i++ {
+		rest, found := strings.CutPrefix(f.lines[i], "Next id: B-")
+		if !found || rest == "" {
+			continue
+		}
+		digits := true
+		for _, c := range rest {
+			digits = digits && c >= '0' && c <= '9'
+		}
+		if !digits {
+			continue
+		}
+		n, err := strconv.ParseUint(rest, 10, 64)
+		if err != nil {
+			continue
+		}
+		return i, n, true
+	}
+	return 0, 0, false
+}
+
+func lineOffset(f *file, line int) int {
+	pos := 0
+	for i := 0; i < line && i < len(f.lines); i++ {
+		pos += len(f.lines[i]) + 1
+	}
+	return min(pos, len(f.data))
+}
+
+func add(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest, path string, f *file) gungnir.TrackerAnswer {
+	invalid := func(msg string) gungnir.TrackerAnswer { return refuse(ans, gungnir.TrackerErrorInvalid, msg) }
+	switch {
+	case req.Title == "":
+		return invalid("add needs a title")
+	case req.State == "":
+		return invalid("add needs a state")
+	}
+	if known := stageNames(); !contains(known, req.State) {
+		ans = refuse(ans, gungnir.TrackerErrorUnknownState,
+			fmt.Sprintf("state %q is not one of %s", req.State, strings.Join(known, ", ")))
+		ans.Error.States = known
+		return ans
+	}
+	if strings.ContainsAny(req.Title, "\r\n") {
+		return invalid("the title holds a line break")
+	}
+	body := ""
+	if req.Body != nil {
+		body = *req.Body
+	}
+	if msg := checkBody(body); msg != "" {
+		return invalid(msg)
+	}
+	if strings.ContainsAny(req.ID, "\r\n") || strings.Contains(req.ID, "--") {
+		return invalid("the id holds a line break or --")
+	}
+	if req.ID != "" {
+		mark := addIDMark + req.ID + " -->"
+		for _, it := range f.items {
+			for _, i := range it.addIDs {
+				if f.lines[i] == mark {
+					req.Key = it.key
+					return get(ans, req, path, f)
+				}
+			}
+		}
+	}
+
+	var highest uint64
+	for _, it := range f.items {
+		highest = max(highest, it.number)
+	}
+	nextLine, next, hasNext := nextIDLine(f)
+	number := highest + 1
+	if hasNext {
+		if highest >= next {
+			return invalid(fmt.Sprintf("Next id: %s is not above %s, the highest item", key(next), key(highest)))
+		}
+		number = next
+	}
+	newKey := key(number)
+
+	var sb strings.Builder
+	sb.WriteString("### " + newKey + ": " + req.Title + "\n\n- **Stage:** " + req.State + "\n")
+	if req.ID != "" {
+		sb.WriteString(addIDMark + req.ID + " -->\n")
+	}
+	sb.WriteString(bodyOpen + "\n" + body + "\n" + bodyClose + "\n\n")
+	ins := sb.String()
+
+	at := len(f.data)
+	for i, l := range f.lines {
+		if l != "## Open" {
+			continue
+		}
+		for j := i + 1; j < len(f.lines); j++ {
+			if strings.HasPrefix(f.lines[j], "## ") {
+				at = lineOffset(f, j)
+				break
+			}
+		}
+		break
+	}
+	if at == len(f.data) && at > 0 && f.data[at-1] != '\n' {
+		ins = "\n" + ins
+	}
+	out := string(f.data[:at]) + ins + string(f.data[at:])
+	if hasNext {
+		from := lineOffset(f, nextLine)
+		if from >= at {
+			from += len(ins)
+		}
+		end := from + len(f.lines[nextLine])
+		out = out[:from] + "Next id: " + key(number+1) + out[end:]
+	} else {
+		out = withNextID(out, number+1)
+	}
+	if err := writeFile(path, []byte(out)); err != nil {
+		return invalid(fmt.Sprintf("%s cannot be written: %v", path, err))
+	}
+	req.Key = newKey
+	return get(ans, req, path, parse([]byte(out)))
+}
+
+// withNextID adds the Next id line after the first "# " line, or after the front matter, or first.
+func withNextID(data string, number uint64) string {
+	f := parse([]byte(data))
+	line := "Next id: " + key(number) + "\n"
+	for i, l := range f.lines {
+		if !strings.HasPrefix(l, "# ") {
+			continue
+		}
+		ins := "\n" + line
+		if i+1 < len(f.lines) && f.lines[i+1] != "" {
+			ins += "\n"
+		}
+		at := lineOffset(f, i+1)
+		return data[:at] + ins + data[at:]
+	}
+	at := 0
+	if f.lines[0] == "---" {
+		for i := 1; i < len(f.lines); i++ {
+			if f.lines[i] == "---" {
+				at = lineOffset(f, i+1)
+				break
+			}
+		}
+	}
+	return data[:at] + line + data[at:]
 }
