@@ -44,7 +44,9 @@ type comment struct {
 
 type repo struct {
 	private  *bool
+	admin    bool
 	issues   map[int]Issue
+	deleted  map[int]bool
 	comments []comment
 }
 
@@ -81,7 +83,41 @@ func (f *Fake) URL() string { return f.srv.URL }
 func (f *Fake) AddRepo(owner, name string, private *bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.repos[owner+"/"+name] = repo{private: private, issues: map[int]Issue{}}
+	f.repos[owner+"/"+name] = repo{private: private, issues: map[int]Issue{}, deleted: map[int]bool{}}
+}
+
+// SetAdmin sets whether the token has admin rights on a repository; a new repository says false.
+func (f *Fake) SetAdmin(owner, name string, on bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	rp := f.repos[owner+"/"+name]
+	rp.admin = on
+	f.repos[owner+"/"+name] = rp
+}
+
+// Label puts a label on an issue; key is owner/name#number. An unknown issue is left as it is.
+func (f *Fake) Label(key, word string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	path, num, ok := strings.Cut(key, "#")
+	n, err := strconv.Atoi(num)
+	if !ok || err != nil {
+		return
+	}
+	is, ok := f.repos[path].issues[n]
+	if !ok {
+		return
+	}
+	is.Labels = append(is.Labels, word)
+	f.repos[path].issues[n] = is
+}
+
+// Issue returns an issue of a repository; a deleted issue is not found.
+func (f *Fake) Issue(owner, name string, number int) (Issue, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	is, ok := f.repos[owner+"/"+name].issues[number]
+	return is, ok
 }
 
 // AddIssue adds an issue to a repository added with AddRepo.
@@ -190,6 +226,10 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"message": "Resource not accessible by integration"})
 		return
 	}
+	if r.Method == http.MethodPost && r.URL.Path == "/graphql" {
+		f.graphql(w, raw)
+		return
+	}
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	if len(parts) == 6 && parts[0] == "repos" && parts[3] == "issues" && parts[5] == "comments" {
 		if _, ok := f.repos[parts[1]+"/"+parts[2]]; ok && f.issueComments(w, r, parts, raw) {
@@ -218,7 +258,7 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		body := map[string]any{
 			"full_name":   parts[1] + "/" + parts[2],
-			"permissions": map[string]any{"admin": false},
+			"permissions": map[string]any{"admin": rp.admin},
 		}
 		if rp.private != nil {
 			body["private"] = *rp.private
@@ -234,13 +274,59 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodGet && len(parts) == 5 && parts[0] == "repos" && parts[3] == "issues" {
 		n, err := strconv.Atoi(parts[4])
-		is, ok := f.repos[parts[1]+"/"+parts[2]].issues[n]
+		rp := f.repos[parts[1]+"/"+parts[2]]
+		is, ok := rp.issues[n]
 		if err == nil && ok {
 			writeJSON(w, http.StatusOK, issueJSON(is))
 			return
 		}
+		if err == nil && rp.deleted[n] {
+			writeJSON(w, http.StatusGone, map[string]any{"message": "This issue was deleted"})
+			return
+		}
 	}
 	writeJSON(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
+}
+
+// graphql serves the deleteIssue mutation, for a repository whose admin flag is true.
+func (f *Fake) graphql(w http.ResponseWriter, raw []byte) {
+	var in struct {
+		Variables struct {
+			ID string `json:"id"`
+		} `json:"variables"`
+	}
+	if err := json.Unmarshal(raw, &in); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"message": "Problems parsing JSON"})
+		return
+	}
+	for key, rp := range f.repos {
+		for n, is := range rp.issues {
+			if is.NodeID != in.Variables.ID {
+				continue
+			}
+			if !rp.admin {
+				writeJSON(w, http.StatusOK, map[string]any{"errors": []map[string]any{
+					{"type": "FORBIDDEN", "message": "this token cannot delete issues in " + key},
+				}})
+				return
+			}
+			delete(rp.issues, n)
+			rp.deleted[n] = true
+			var kept []comment
+			for _, c := range rp.comments {
+				if c.number != n {
+					kept = append(kept, c)
+				}
+			}
+			rp.comments = kept
+			f.repos[key] = rp
+			writeJSON(w, http.StatusOK, map[string]any{"data": map[string]any{"deleteIssue": map[string]any{"clientMutationId": nil}}})
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"errors": []map[string]any{
+		{"type": "NOT_FOUND", "message": "Could not resolve to an Issue"},
+	}})
 }
 
 // issueComments serves the list and the creation of comments; it says whether it answered.

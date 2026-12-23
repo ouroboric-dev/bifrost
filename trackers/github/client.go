@@ -164,19 +164,7 @@ func (c *client) failure(status int, body []byte) string {
 	if json.Unmarshal(body, &m) != nil || m.Message == "" {
 		return msg
 	}
-	text := m.Message
-	if c.token != "" {
-		text = strings.ReplaceAll(text, c.token, "***")
-	}
-	text = strings.Map(func(r rune) rune {
-		if r < ' ' || r == 0x7f {
-			return ' '
-		}
-		return r
-	}, text)
-	if r := []rune(text); len(r) > maxMessage {
-		text = string(r[:maxMessage])
-	}
+	text := c.clean(m.Message)
 	return msg + ": " + text
 }
 
@@ -202,4 +190,21 @@ func kindOf(resp *http.Response, err error) gungnir.TrackerErrorKind {
 	}
 	// 5xx, and a redirect that was not followed.
 	return gungnir.TrackerErrorUnreachable
+}
+
+// clean hides the token in a GitHub message, drops control characters and cuts it to 200 characters.
+func (c *client) clean(text string) string {
+	if c.token != "" {
+		text = strings.ReplaceAll(text, c.token, "***")
+	}
+	text = strings.Map(func(r rune) rune {
+		if r < ' ' || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, text)
+	if r := []rune(text); len(r) > maxMessage {
+		text = string(r[:maxMessage])
+	}
+	return text
 }

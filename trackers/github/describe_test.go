@@ -129,13 +129,6 @@ func TestBaseURL(t *testing.T) {
 	}
 }
 
-func TestOtherOpsUnsupported(t *testing.T) {
-	ans := Handle(gungnir.TrackerRequest{Version: 1, Op: gungnir.TrackerOpDelete, MappedStates: []string{"open"}, Target: &gungnir.TrackerTarget{Scope: "acme/shop"}}, "")
-	if kindOfAnswer(ans) != gungnir.TrackerErrorUnsupported || ans.Version != 1 || ans.Op != gungnir.TrackerOpDelete {
-		t.Errorf("got %+v", ans)
-	}
-}
-
 func TestRedirectToOtherHostIsNotFollowed(t *testing.T) {
 	other := fakegithub.New()
 	defer other.Close()
