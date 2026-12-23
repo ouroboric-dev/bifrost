@@ -29,6 +29,9 @@ func Handle(req gungnir.TrackerRequest) gungnir.TrackerAnswer {
 		if req.Target == nil || req.Target.Scope == "" {
 			return refuse(ans, gungnir.TrackerErrorInvalid, "the request has no target.scope")
 		}
+		if req.Op == gungnir.TrackerOpGet {
+			return get(ans, req)
+		}
 		return refuse(ans, gungnir.TrackerErrorUnsupported, string(req.Op)+" is not built yet")
 	}
 	return refuse(ans, gungnir.TrackerErrorInvalid, fmt.Sprintf("the op %s is not known", string(req.Op)))
@@ -42,4 +45,22 @@ func refuse(ans gungnir.TrackerAnswer, kind gungnir.TrackerErrorKind, msg string
 // Encode marshals an answer.
 func Encode(ans gungnir.TrackerAnswer) ([]byte, error) {
 	return json.Marshal(ans)
+}
+
+func get(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest) gungnir.TrackerAnswer {
+	const unreadable = "bd show answered output this adapter cannot read"
+	out, fail := runBD(req.Target.Scope, "--json", "show", req.Key)
+	if fail != nil {
+		return refuse(ans, classify(fail, true), fail.msg)
+	}
+	issues, err := parseIssues(out)
+	if err != nil || len(issues) != 1 || issues[0].ID != req.Key {
+		return refuse(ans, gungnir.TrackerErrorUnreachable, unreadable)
+	}
+	item, err := issues[0].wire()
+	if err != nil {
+		return refuse(ans, gungnir.TrackerErrorUnreachable, unreadable)
+	}
+	ans.Item = &item
+	return ans
 }

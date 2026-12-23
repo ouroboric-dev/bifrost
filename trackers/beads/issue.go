@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package beads
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"strconv"
+
+	"github.com/ouroboric-dev/gungnir"
+)
+
+type bdDep struct {
+	IssueID     string `json:"issue_id"`
+	DependsOnID string `json:"depends_on_id"`
+	Type        string `json:"type"`
+}
+
+// bdIssue is one issue as bd prints it.
+type bdIssue struct {
+	ID           string   `json:"id"`
+	Title        string   `json:"title"`
+	Description  string   `json:"description"`
+	Status       string   `json:"status"`
+	Priority     *int     `json:"priority"`
+	Labels       []string `json:"labels"`
+	Parent       string   `json:"parent"`
+	Dependencies []bdDep  `json:"dependencies"`
+	ExternalRef  string   `json:"external_ref"`
+}
+
+// parseIssues reads a JSON array of issues or one issue object.
+func parseIssues(out []byte) ([]bdIssue, error) {
+	out = bytes.TrimSpace(out)
+	if len(out) == 0 {
+		return nil, errors.New("no output")
+	}
+	var issues []bdIssue
+	if out[0] == '{' {
+		var one bdIssue
+		if err := json.Unmarshal(out, &one); err != nil {
+			return nil, err
+		}
+		return append(issues, one), nil
+	}
+	if err := json.Unmarshal(out, &issues); err != nil {
+		return nil, err
+	}
+	return issues, nil
+}
+
+// wire turns the issue into a tracker wire item, or says why it cannot.
+func (b bdIssue) wire() (gungnir.TrackerWireItem, error) {
+	w := gungnir.TrackerWireItem{
+		Ref: b.ID, Key: b.ID, Title: b.Title, Body: b.Description, State: b.Status,
+		Labels: b.Labels, Parent: b.Parent,
+	}
+	if b.Priority != nil {
+		w.Priority = "P" + strconv.Itoa(*b.Priority)
+	}
+	for _, d := range b.Dependencies {
+		switch d.Type {
+		case "blocks":
+			w.DependsOn = append(w.DependsOn, d.DependsOnID)
+		case "parent-child":
+			if w.Parent == "" {
+				w.Parent = d.DependsOnID
+			}
+		}
+	}
+	if err := w.Check(); err != nil {
+		return gungnir.TrackerWireItem{}, err
+	}
+	return w, nil
+}

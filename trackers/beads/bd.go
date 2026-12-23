@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package beads
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/ouroboric-dev/gungnir"
+)
+
+const (
+	bdTimeout   = 30 * time.Second
+	maxBDOutput = 64 << 20
+	maxBDStderr = 500
+	tokenEnv    = "YGG_TRACKER_TOKEN" //nolint:gosec // the name of a variable, not a credential
+)
+
+// bdFailure is a failed call to bd.
+type bdFailure struct {
+	msg     string
+	missing bool
+}
+
+// classify says which error kind a failure is: not_found only for a call that named a key.
+func classify(f *bdFailure, hasKey bool) gungnir.TrackerErrorKind {
+	if hasKey && !f.missing {
+		low := strings.ToLower(f.msg)
+		if strings.Contains(low, "not found") || strings.Contains(low, "no issue found") {
+			return gungnir.TrackerErrorNotFound
+		}
+	}
+	return gungnir.TrackerErrorUnreachable
+}
+
+// limitWriter keeps at most max bytes and records that more came.
+type limitWriter struct {
+	buf  bytes.Buffer
+	max  int
+	over bool
+}
+
+func (w *limitWriter) Write(p []byte) (int, error) {
+	if room := w.max - w.buf.Len(); len(p) > room {
+		w.over = true
+		w.buf.Write(p[:room])
+		return 0, errors.New("output limit reached")
+	}
+	w.buf.Write(p)
+	return len(p), nil
+}
+
+func bdEnv(scope string) []string {
+	var env []string
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		if strings.HasPrefix(name, "BEADS_") || strings.HasPrefix(name, "BD_") || name == tokenEnv {
+			continue
+		}
+		env = append(env, kv)
+	}
+	return append(env, "BEADS_DIR="+filepath.Join(scope, ".beads"))
+}
+
+// runBD runs bd in the scope's folder, pinned to the scope's database, and returns its standard output.
+func runBD(scope string, args ...string) ([]byte, *bdFailure) {
+	path, err := exec.LookPath("bd")
+	if err != nil {
+		return nil, &bdFailure{msg: "bd was not found on PATH", missing: true}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), bdTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, path, args...)
+	cmd.Dir = scope
+	cmd.Env = bdEnv(scope)
+	stdout := &limitWriter{max: maxBDOutput}
+	stderr := &limitWriter{max: 64 << 10}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	cmd.WaitDelay = time.Second
+	err = cmd.Run()
+	switch {
+	case ctx.Err() != nil:
+		return nil, &bdFailure{msg: "bd did not answer within 30s"}
+	case stdout.over:
+		return nil, &bdFailure{msg: "bd answered more than 64 MiB"}
+	case err != nil:
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			return nil, &bdFailure{msg: oneLine(stderr.buf.String())}
+		}
+		return nil, &bdFailure{msg: oneLine("bd did not run: " + err.Error())}
+	}
+	return stdout.buf.Bytes(), nil
+}
+
+// oneLine makes bd's standard error one line of at most 500 bytes, without the token.
+func oneLine(s string) string {
+	if tok := os.Getenv(tokenEnv); tok != "" {
+		s = strings.ReplaceAll(s, tok, "[redacted]")
+	}
+	s = strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ").Replace(strings.TrimSpace(s))
+	if len(s) > maxBDStderr {
+		s = strings.ToValidUTF8(s[:maxBDStderr], "")
+	}
+	return s
+}
