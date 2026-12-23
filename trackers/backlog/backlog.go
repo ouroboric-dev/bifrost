@@ -47,7 +47,7 @@ func Handle(req gungnir.TrackerRequest) gungnir.TrackerAnswer {
 		case gungnir.TrackerOpUpdate:
 			return update(ans, req, path, f)
 		}
-		return refuse(ans, gungnir.TrackerErrorUnsupported, string(req.Op)+" is not built yet")
+		return remove(ans, req, path, f)
 	}
 	return refuse(ans, gungnir.TrackerErrorInvalid,
 		fmt.Sprintf("op %q is not one of describe, get, list, add, update, delete", string(req.Op)))
@@ -533,4 +533,22 @@ func setComment(sec []string, comment, id string) []string {
 		last--
 	}
 	return slices.Concat(sec[:last+1], []string{line}, sec[last+1:])
+}
+
+// remove deletes the whole section of an item; the Next id line stays as it is.
+func remove(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest, path string, f *file) gungnir.TrackerAnswer {
+	if req.Key == "" {
+		return refuse(ans, gungnir.TrackerErrorInvalid, "delete needs a key")
+	}
+	for _, it := range f.items {
+		if it.key != req.Key {
+			continue
+		}
+		out := strings.Join(slices.Concat(f.lines[:it.start], f.lines[it.end:]), "\n")
+		if err := writeFile(path, []byte(out)); err != nil {
+			return refuse(ans, gungnir.TrackerErrorInvalid, fmt.Sprintf("%s cannot be written: %v", path, err))
+		}
+		return ans
+	}
+	return refuse(ans, gungnir.TrackerErrorNotFound, req.Key+" is not in "+path)
 }
