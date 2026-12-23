@@ -157,7 +157,7 @@ func TestUpdate(t *testing.T) {
 	t.Run("only a key changes nothing", func(t *testing.T) {
 		scope := handwritten(t)
 		path := filepath.Join(scope, "backlog.md")
-		if err := os.Chmod(scope, 0o500); err != nil { // a write would fail
+		if err := os.Chmod(scope, 0o500); err != nil { //nolint:gosec // a folder, so that a write would fail
 			t.Fatal(err)
 		}
 		defer func() { _ = os.Chmod(scope, 0o700) }() //nolint:gosec // temporary folder
