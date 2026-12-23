@@ -1,0 +1,45 @@
+# CI: the required check "test". It runs without go.work, so it builds this module exactly as its go.mod says.
+# The pr-bot cannot change this file (it has no workflows permission); the founder pushes changes to it.
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    container:
+      image: >-
+        ghcr.io/ouroboric-dev/mirror/golang:1.26.12-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff
+    env:
+      GOWORK: "off"
+      GOTOOLCHAIN: local
+      GOFLAGS: -mod=readonly
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      # The module and build caches, saved by the push to main and read by every pull request (a cache is per
+      # repository). A path that does not exist is skipped.
+      - name: cache the Go modules and builds
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: |
+            /go/pkg/mod
+            /root/.cache/go-build
+            /tmp/gomodcache
+            /tmp/gocache
+          key: go-${{ github.job }}-${{ hashFiles('**/go.mod', '**/go.sum') }}
+          restore-keys: |
+            go-${{ github.job }}-
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - name: vet
+        run: go vet ./...
+      - name: test
+        run: go test -race ./...
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...
