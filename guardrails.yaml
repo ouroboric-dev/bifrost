@@ -1,0 +1,4 @@
+version: 1
+guarded:
+  - path: .github/workflows/**
+    why: the required checks
