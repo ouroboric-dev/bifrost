@@ -14,7 +14,7 @@ Bifrost holds Ouroboric's adapters between Yggdrasil and outside systems, one pr
 
 - Hold Ouroboric's adapters between Yggdrasil and outside systems, one program for each integration. `ygg` knows an
   adapter only by its program's name.
-- Task tracker adapters live in `trackers/`, and code that only they share in `trackers/internal/`. The first is `bifrost-backlog`, in `trackers/backlog/`; it adapts a `backlog.md` file in the operator's working copy (see §bifrost-backlog).
+- Task tracker adapters live in `trackers/`, and code that only they share in `trackers/internal/`. `bifrost-backlog`, in `trackers/backlog/`, adapts a `backlog.md` file in the operator's working copy (see §bifrost-backlog). `bifrost-beads`, in `trackers/beads/`, adapts a beads database through the operator's installed `bd` program (see §bifrost-beads).
 - An adapter runs on the operator's machine, with the one credential the operator names, never in a sandbox.
 
 ## Depends on
@@ -33,6 +33,17 @@ Bifrost holds Ouroboric's adapters between Yggdrasil and outside systems, one pr
 - The `<!-- ygg-body -->` block, closed by `<!-- /ygg-body -->`, holds the body of an item `add` or `update` wrote.
 - `add` puts an item at the end of `## Open`, or of the file when there is none.
 - The program never runs git. A person commits the change.
+
+## bifrost-beads
+
+- The tracker type is `beads`; a project names it as `tracker.type: beads` in its `umbrella.yaml`.
+- Scope (`target.scope`) is the folder of the operator's working copy that holds the beads database. The adapter runs `bd` from `PATH` in that folder, with `BEADS_DIR=<scope>/.beads` and without the operator's other `BEADS_*` and `BD_*` variables, so bd uses that database and no other. A request without scope is refused.
+- The operator installs `bd` and sets up the database. The adapter does neither: it never runs `bd init`, never upgrades or migrates.
+- An item is a bd issue: key is the bd id, state is the bd status word as bd gives it. The adapter fills parent, depends_on, priority (`P0` to `P4`) and labels. `list` runs `bd list --all --limit 0`, so bd's limit of 50 never cuts it. `add` keeps its request id as the external reference `ygg-add:<id>`; a comment keeps its id in a last line `<!-- ygg-comment-id: <id> -->`. `delete` runs `bd delete --force`.
+- bd has one closed status, `closed`. A project that wants the `dropped` stage apart from `done` sets up a custom bd status and names it under `dropped` in its map, for example `dropped` (an example name, not one the adapter needs). The adapter knows no name for that status and maps no status to a stage.
+- Written from the documentation of bd; not yet tried with any real bd, only with a fake bd in the tests. No bd version is named as tested.
+- Beads changes fast, and one of its upgrades cannot be undone: back up the database before upgrading bd.
+- The adapter runs on the operator's machine, never in a sandbox, and writes no credential to its output.
 
 ## Source
 
