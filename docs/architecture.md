@@ -41,6 +41,12 @@ Bifrost holds Ouroboric's adapters between Yggdrasil and outside systems, one pr
 - The operator installs `bd` and sets up the database. The adapter does neither: it never runs `bd init`, never upgrades or migrates.
 - An item is a bd issue: key is the bd id, state is the bd status word as bd gives it. The adapter fills parent, depends_on, priority (`P0` to `P4`) and labels. `list` runs `bd list --all --limit 0`, so bd's limit of 50 never cuts it. `add` keeps its request id as the external reference `ygg-add:<id>`; a comment keeps its id in a last line `<!-- ygg-comment-id: <id> -->`. `delete` runs `bd delete --force`.
 - bd has one closed status, `closed`. A project that wants the `dropped` stage apart from `done` sets up a custom bd status and names it under `dropped` in its map, for example `dropped` (an example name, not one the adapter needs). The adapter knows no name for that status and maps no status to a stage.
+- `add` sets no labels, type, parent or dependencies, whatever the request holds. A repeated `add` with the same id
+  makes no second issue. It sets the requested status only while the issue is still `open`, so it finishes an `add` that
+  stopped half way and leaves an issue that was moved since.
+- A comment sent again with the same id is not added twice, and keeps its first text: the adapter does not edit a
+  comment, and bd's documentation names no command that does. So on a beads issue, the comment of a run shows what it
+  said first, not what it says later.
 - Each stage needs a status of its own: `ygg` refuses a map that gives one status to two stages. A new bd issue is
   `open`, so map `open` to triage, and give ready a custom status that a person promotes an issue to. Were triage and
   ready both `open`, everything an agent adds would count as ready. An example, in which `ready`, `review` and `dropped`

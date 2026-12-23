@@ -103,6 +103,9 @@ func list(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest) gungnir.Tracker
 
 const unreadableAdd = "bd answered output this adapter cannot read"
 
+// bdNewStatus is the status bd gives a new issue.
+const bdNewStatus = "open"
+
 func add(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest) gungnir.TrackerAnswer {
 	body := ""
 	if req.Body != nil {
@@ -134,27 +137,32 @@ func add(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest) gungnir.TrackerA
 			break
 		}
 	}
-	if current == nil {
+	created := current == nil
+	if created {
 		out, fail = runBD(scope, "--json", "create", "--title="+req.Title, "--description="+body, "--external-ref="+ref)
 		if fail != nil {
 			return refuse(ans, gungnir.TrackerErrorUnreachable, fail.msg)
 		}
-		created, err := parseIssues(out)
-		if err != nil || len(created) != 1 || created[0].ID == "" {
+		made, err := parseIssues(out)
+		if err != nil || len(made) != 1 || made[0].ID == "" {
 			return refuse(ans, gungnir.TrackerErrorUnreachable, unreadableAdd)
 		}
-		current = &created[0]
+		current = &made[0]
 	}
 	id := current.ID
 
-	if req.State != "" && current.Status != req.State {
+	// A repeated add finishes a first one that stopped before its status was set, and moves nothing else: an issue
+	// that has left bd's default status may have been moved by a person.
+	if req.State != "" && current.Status != req.State && (created || current.Status == bdNewStatus) {
 		if _, fail = runBD(scope, "--json", "update", id, "--status="+req.State); fail != nil {
 			low := strings.ToLower(fail.msg)
 			if !strings.Contains(low, "invalid status") && !strings.Contains(low, "unknown status") {
 				return refuse(ans, gungnir.TrackerErrorUnreachable, fail.msg)
 			}
-			if _, del := runBD(scope, "--json", "delete", id, "--force"); del != nil {
-				return refuse(ans, gungnir.TrackerErrorUnreachable, del.msg)
+			if created {
+				if _, del := runBD(scope, "--json", "delete", id, "--force"); del != nil {
+					return refuse(ans, gungnir.TrackerErrorUnreachable, del.msg)
+				}
 			}
 			return refuse(ans, gungnir.TrackerErrorUnknownState, "bd has no status "+req.State)
 		}

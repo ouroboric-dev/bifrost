@@ -125,7 +125,24 @@ func TestAddRetryUnknownState(t *testing.T) {
 		{ID: "bd-1", Title: "t", Status: "open", ExternalRef: "ygg-add:r"},
 	}})
 	wantError(t, Handle(addReq(scope, "r", "t", nil, "nonsense")), gungnir.TrackerErrorUnknownState)
-	if db := readDB(t, scope); len(db.Issues) != 0 {
-		t.Errorf("issue left: %+v", db.Issues)
+	// This call did not make the issue, so it must not remove it.
+	if db := readDB(t, scope); len(db.Issues) != 1 || db.Issues[0].Status != "open" {
+		t.Errorf("db %+v", db.Issues)
+	}
+}
+
+func TestAddRetryLeavesAMovedIssue(t *testing.T) {
+	t.Setenv("PATH", fakeBD(t))
+	scope := t.TempDir()
+	// The first add succeeded and a person has since moved the issue on.
+	seedDB(t, scope, fakeDB{Next: 2, CustomStatuses: []string{"ready"}, Issues: []fakeIssue{
+		{ID: "bd-1", Title: "t", Status: "ready", ExternalRef: "ygg-add:r"},
+	}})
+	ans := Handle(addReq(scope, "r", "t", nil, "open"))
+	if ans.Error != nil || ans.Item == nil || ans.Item.Key != "bd-1" || ans.Item.State != "ready" {
+		t.Fatalf("answer: %+v %+v", ans.Error, ans.Item)
+	}
+	if db := readDB(t, scope); len(db.Issues) != 1 || db.Issues[0].Status != "ready" {
+		t.Errorf("db %+v", db.Issues)
 	}
 }

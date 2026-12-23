@@ -50,6 +50,11 @@ func TestArchitectureDocs(t *testing.T) {
 			t.Errorf("the section's example map lacks %q", want)
 		}
 	}
+	for _, want := range []string{"sets no labels, type, parent or dependencies", "keeps its first text", "still `open`"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the section lacks %q", want)
+		}
+	}
 	if strings.Contains(doc, "tested with") {
 		t.Error("the docs name a tested version")
 	}
