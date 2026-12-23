@@ -196,6 +196,12 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if r.Method == http.MethodPost && len(parts) == 4 && parts[0] == "repos" && parts[3] == "issues" {
+		if _, ok := f.repos[parts[1]+"/"+parts[2]]; ok {
+			f.create(w, parts, raw)
+			return
+		}
+	}
 	if r.Method == http.MethodPatch && len(parts) == 6 && parts[0] == "repos" && parts[3] == "issues" && parts[4] == "comments" {
 		f.patchComment(w, parts, raw)
 		return
@@ -291,6 +297,30 @@ func (f *Fake) issueComments(w http.ResponseWriter, r *http.Request, parts []str
 		return true
 	}
 	return false
+}
+
+// create opens an issue with the next number of the repository.
+func (f *Fake) create(w http.ResponseWriter, parts []string, raw []byte) {
+	rp := f.repos[parts[1]+"/"+parts[2]]
+	var in struct {
+		Title  string   `json:"title"`
+		Body   *string  `json:"body"`
+		Labels []string `json:"labels"`
+	}
+	if err := json.Unmarshal(raw, &in); err != nil || in.Title == "" {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"message": "Validation Failed"})
+		return
+	}
+	n := 1
+	for k := range rp.issues {
+		n = max(n, k+1)
+	}
+	is := Issue{
+		Number: n, NodeID: "NODE_" + strconv.Itoa(n), Title: in.Title, Body: in.Body, State: "open", Labels: in.Labels,
+		HTMLURL: f.srv.URL + "/" + parts[1] + "/" + parts[2] + "/issues/" + strconv.Itoa(n),
+	}
+	rp.issues[n] = is
+	writeJSON(w, http.StatusCreated, issueJSON(is))
 }
 
 // patchComment replaces the body of a comment.
