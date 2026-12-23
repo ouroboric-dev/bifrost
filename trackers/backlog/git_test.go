@@ -65,7 +65,7 @@ func TestNoGit(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		cmd := exec.Command(bin)
+		cmd := exec.Command(bin) //nolint:gosec // the program this test built
 		cmd.Stdin = bytes.NewReader(in)
 		var out bytes.Buffer
 		cmd.Stdout = &out
