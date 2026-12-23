@@ -101,3 +101,31 @@ func TestAddInvalid(t *testing.T) {
 		t.Errorf("bd was called: %+v", calls)
 	}
 }
+
+func TestAddRetryAppliesState(t *testing.T) {
+	t.Setenv("PATH", fakeBD(t))
+	scope := t.TempDir()
+	// A first add made the issue, then its status update failed.
+	seedDB(t, scope, fakeDB{Next: 2, Issues: []fakeIssue{
+		{ID: "bd-1", Title: "t", Status: "open", ExternalRef: "ygg-add:r"},
+	}})
+	ans := Handle(addReq(scope, "r", "t", nil, "in_progress"))
+	if ans.Error != nil || ans.Item == nil || ans.Item.Key != "bd-1" || ans.Item.State != "in_progress" {
+		t.Fatalf("answer: %+v %+v", ans.Error, ans.Item)
+	}
+	if db := readDB(t, scope); len(db.Issues) != 1 || db.Issues[0].Status != "in_progress" {
+		t.Errorf("db %+v", db.Issues)
+	}
+}
+
+func TestAddRetryUnknownState(t *testing.T) {
+	t.Setenv("PATH", fakeBD(t))
+	scope := t.TempDir()
+	seedDB(t, scope, fakeDB{Next: 2, Issues: []fakeIssue{
+		{ID: "bd-1", Title: "t", Status: "open", ExternalRef: "ygg-add:r"},
+	}})
+	wantError(t, Handle(addReq(scope, "r", "t", nil, "nonsense")), gungnir.TrackerErrorUnknownState)
+	if db := readDB(t, scope); len(db.Issues) != 0 {
+		t.Errorf("issue left: %+v", db.Issues)
+	}
+}

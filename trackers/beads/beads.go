@@ -124,23 +124,27 @@ func add(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest) gungnir.TrackerA
 	if err != nil {
 		return refuse(ans, gungnir.TrackerErrorUnreachable, unreadableList)
 	}
-	for _, is := range existing {
-		if is.ExternalRef == ref {
-			return addAnswer(ans, is)
+	var current *bdIssue
+	for i := range existing {
+		if existing[i].ExternalRef == ref {
+			current = &existing[i]
+			break
 		}
 	}
-
-	out, fail = runBD(scope, "--json", "create", "--title="+req.Title, "--description="+body, "--external-ref="+ref)
-	if fail != nil {
-		return refuse(ans, gungnir.TrackerErrorUnreachable, fail.msg)
+	if current == nil {
+		out, fail = runBD(scope, "--json", "create", "--title="+req.Title, "--description="+body, "--external-ref="+ref)
+		if fail != nil {
+			return refuse(ans, gungnir.TrackerErrorUnreachable, fail.msg)
+		}
+		created, err := parseIssues(out)
+		if err != nil || len(created) != 1 || created[0].ID == "" {
+			return refuse(ans, gungnir.TrackerErrorUnreachable, unreadableAdd)
+		}
+		current = &created[0]
 	}
-	created, err := parseIssues(out)
-	if err != nil || len(created) != 1 || created[0].ID == "" {
-		return refuse(ans, gungnir.TrackerErrorUnreachable, unreadableAdd)
-	}
-	id := created[0].ID
+	id := current.ID
 
-	if req.State != "" && created[0].Status != req.State {
+	if req.State != "" && current.Status != req.State {
 		if _, fail = runBD(scope, "--json", "update", id, "--status="+req.State); fail != nil {
 			low := strings.ToLower(fail.msg)
 			if !strings.Contains(low, "invalid status") && !strings.Contains(low, "unknown status") {
