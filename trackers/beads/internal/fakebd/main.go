@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
 )
 
 type dep struct {
@@ -121,6 +123,12 @@ func run(args []string) int {
 		return show(db, args[1:])
 	case "list":
 		return list(db, args[1:])
+	case "create":
+		return create(dbPath, db, args[1:])
+	case "update":
+		return update(dbPath, db, args[1:])
+	case "delete":
+		return remove(dbPath, db, args[1:])
 	}
 	return fail(2, "fakebd: unknown command %s", args[0])
 }
@@ -184,4 +192,90 @@ func list(db database, args []string) int {
 	data, _ := json.Marshal(out)
 	fmt.Println(string(data))
 	return 0
+}
+
+func save(dbPath string, db database) int {
+	data, err := json.Marshal(db)
+	if err != nil {
+		return fail(1, "Error: %v", err)
+	}
+	if err := os.WriteFile(dbPath, data, 0o600); err != nil {
+		return fail(1, "Error: %v", err)
+	}
+	return 0
+}
+
+func create(dbPath string, db database, args []string) int {
+	prio := 2
+	is := issue{Status: "open", Priority: &prio}
+	for _, a := range args {
+		name, val, ok := strings.Cut(a, "=")
+		if !ok {
+			return fail(2, "fakebd: create: flags take the form --flag=value, got %q", a)
+		}
+		switch name {
+		case "--title":
+			is.Title = val
+		case "--description":
+			is.Description = val
+		case "--external-ref":
+			is.ExternalRef = val
+		default:
+			return fail(2, "fakebd: create: unknown flag %s", name)
+		}
+	}
+	is.ID = "bd-" + strconv.Itoa(db.Next)
+	db.Next++
+	db.Issues = append(db.Issues, is)
+	if code := save(dbPath, db); code != 0 {
+		return code
+	}
+	out, _ := json.Marshal(is)
+	fmt.Println(string(out))
+	return 0
+}
+
+func update(dbPath string, db database, args []string) int {
+	if len(args) != 2 || !strings.HasPrefix(args[1], "--status=") {
+		return fail(2, "fakebd: update takes an id and --status=<s>")
+	}
+	status := strings.TrimPrefix(args[1], "--status=")
+	if !slices.Contains([]string{"open", "in_progress", "blocked", "deferred", "closed"}, status) && !slices.Contains(db.CustomStatuses, status) {
+		return fail(1, "Error: invalid status %q", status)
+	}
+	for i := range db.Issues {
+		if db.Issues[i].ID == args[0] {
+			db.Issues[i].Status = status
+			if code := save(dbPath, db); code != 0 {
+				return code
+			}
+			out, _ := json.Marshal([]issue{db.Issues[i]})
+			fmt.Println(string(out))
+			return 0
+		}
+	}
+	return fail(1, "Error: no issue found matching %q", args[0])
+}
+
+func remove(dbPath string, db database, args []string) int {
+	if len(args) < 1 {
+		return fail(2, "fakebd: delete takes an id")
+	}
+	force := slices.Contains(args[1:], "--force")
+	for i := range db.Issues {
+		if db.Issues[i].ID != args[0] {
+			continue
+		}
+		if !force {
+			fmt.Printf("{\"preview\":true,\"id\":%q}\n", args[0])
+			return 0
+		}
+		db.Issues = slices.Delete(db.Issues, i, i+1)
+		if code := save(dbPath, db); code != 0 {
+			return code
+		}
+		fmt.Printf("{\"deleted\":%q}\n", args[0])
+		return 0
+	}
+	return fail(1, "Error: no issue found matching %q", args[0])
 }

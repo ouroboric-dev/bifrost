@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/ouroboric-dev/gungnir"
 )
@@ -35,6 +36,9 @@ func Handle(req gungnir.TrackerRequest) gungnir.TrackerAnswer {
 		}
 		if req.Op == gungnir.TrackerOpList {
 			return list(ans, req)
+		}
+		if req.Op == gungnir.TrackerOpAdd {
+			return add(ans, req)
 		}
 		return refuse(ans, gungnir.TrackerErrorUnsupported, string(req.Op)+" is not built yet")
 	}
@@ -91,5 +95,80 @@ func list(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest) gungnir.Tracker
 		}
 	}
 	ans.Items = items
+	return ans
+}
+
+const unreadableAdd = "bd answered output this adapter cannot read"
+
+func add(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest) gungnir.TrackerAnswer {
+	body := ""
+	if req.Body != nil {
+		body = *req.Body
+	}
+	switch {
+	case req.Title == "" || strings.ContainsAny(req.Title, "\x00\n\r"):
+		return refuse(ans, gungnir.TrackerErrorInvalid, "the title is empty or holds a line break")
+	case req.ID == "":
+		return refuse(ans, gungnir.TrackerErrorInvalid, "add needs an id")
+	case strings.Contains(body, "\x00"), strings.Contains(req.ID, "\x00"):
+		return refuse(ans, gungnir.TrackerErrorInvalid, "the request holds a NUL byte")
+	}
+	scope := req.Target.Scope
+	ref := "ygg-add:" + req.ID
+
+	out, fail := runBD(scope, "--json", "list", "--all", "--limit", "0")
+	if fail != nil {
+		return refuse(ans, gungnir.TrackerErrorUnreachable, fail.msg)
+	}
+	existing, err := parseIssues(out)
+	if err != nil {
+		return refuse(ans, gungnir.TrackerErrorUnreachable, unreadableList)
+	}
+	for _, is := range existing {
+		if is.ExternalRef == ref {
+			return addAnswer(ans, is)
+		}
+	}
+
+	out, fail = runBD(scope, "--json", "create", "--title="+req.Title, "--description="+body, "--external-ref="+ref)
+	if fail != nil {
+		return refuse(ans, gungnir.TrackerErrorUnreachable, fail.msg)
+	}
+	created, err := parseIssues(out)
+	if err != nil || len(created) != 1 || created[0].ID == "" {
+		return refuse(ans, gungnir.TrackerErrorUnreachable, unreadableAdd)
+	}
+	id := created[0].ID
+
+	if req.State != "" && created[0].Status != req.State {
+		if _, fail = runBD(scope, "--json", "update", id, "--status="+req.State); fail != nil {
+			low := strings.ToLower(fail.msg)
+			if !strings.Contains(low, "invalid status") && !strings.Contains(low, "unknown status") {
+				return refuse(ans, gungnir.TrackerErrorUnreachable, fail.msg)
+			}
+			if _, del := runBD(scope, "--json", "delete", id, "--force"); del != nil {
+				return refuse(ans, gungnir.TrackerErrorUnreachable, del.msg)
+			}
+			return refuse(ans, gungnir.TrackerErrorUnknownState, "bd has no status "+req.State)
+		}
+	}
+
+	out, fail = runBD(scope, "--json", "show", id)
+	if fail != nil {
+		return refuse(ans, gungnir.TrackerErrorUnreachable, fail.msg)
+	}
+	shown, err := parseIssues(out)
+	if err != nil || len(shown) != 1 {
+		return refuse(ans, gungnir.TrackerErrorUnreachable, unreadableAdd)
+	}
+	return addAnswer(ans, shown[0])
+}
+
+func addAnswer(ans gungnir.TrackerAnswer, is bdIssue) gungnir.TrackerAnswer {
+	item, err := is.wire()
+	if err != nil {
+		return refuse(ans, gungnir.TrackerErrorUnreachable, unreadableAdd)
+	}
+	ans.Item = &item
 	return ans
 }

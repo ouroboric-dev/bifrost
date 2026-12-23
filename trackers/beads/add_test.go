@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package beads
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/ouroboric-dev/gungnir"
+)
+
+func addReq(scope, id, title string, body *string, state string) gungnir.TrackerRequest {
+	return gungnir.TrackerRequest{
+		Version: 1, Op: gungnir.TrackerOpAdd, ID: id, Title: title, Body: body, State: state,
+		Target: &gungnir.TrackerTarget{Scope: scope},
+	}
+}
+
+func TestAddOnce(t *testing.T) {
+	t.Setenv("PATH", fakeBD(t))
+	scope := t.TempDir()
+	seedDB(t, scope, fakeDB{Next: 7})
+	body := "the body"
+	req := addReq(scope, "req-1", "first", &body, "in_progress")
+
+	a := Handle(req)
+	b := Handle(req)
+	if a.Error != nil || a.Item == nil || b.Error != nil || b.Item == nil {
+		t.Fatalf("answers: %+v %+v", a, b)
+	}
+	if a.Item.Key != "bd-7" || a.Item.Key != b.Item.Key {
+		t.Errorf("keys %q %q", a.Item.Key, b.Item.Key)
+	}
+	if a.Item.Title != "first" || a.Item.Body != body || a.Item.State != "in_progress" {
+		t.Errorf("item %+v", a.Item)
+	}
+	db := readDB(t, scope)
+	if len(db.Issues) != 1 || db.Issues[0].ExternalRef != "ygg-add:req-1" || db.Issues[0].Status != "in_progress" {
+		t.Errorf("db %+v", db.Issues)
+	}
+}
+
+func TestAddBodyRoundTrip(t *testing.T) {
+	t.Setenv("PATH", fakeBD(t))
+	scope := t.TempDir()
+	seedDB(t, scope, fakeDB{})
+	body := "x\tab\r\n\x01\x1b\n-"
+	ans := Handle(addReq(scope, "r", "-dash title", &body, ""))
+	if ans.Error != nil || ans.Item == nil {
+		t.Fatalf("add: %+v", ans.Error)
+	}
+	got := Handle(getReq(scope, ans.Item.Key))
+	if got.Error != nil || got.Item.Body != body || got.Item.Title != "-dash title" || got.Item.State != "open" {
+		t.Errorf("get: %+v %+v", got.Error, got.Item)
+	}
+}
+
+func TestAddUnknownState(t *testing.T) {
+	t.Setenv("PATH", fakeBD(t))
+	scope := t.TempDir()
+	seedDB(t, scope, fakeDB{})
+	ans := Handle(addReq(scope, "r", "t", nil, "nonsense"))
+	wantError(t, ans, gungnir.TrackerErrorUnknownState)
+	if ans.Error.Message != "bd has no status nonsense" {
+		t.Errorf("message %q", ans.Error.Message)
+	}
+	if db := readDB(t, scope); len(db.Issues) != 0 {
+		t.Errorf("issue left: %+v", db.Issues)
+	}
+}
+
+func TestAddBDFailure(t *testing.T) {
+	t.Setenv("PATH", fakeBD(t))
+	scope := t.TempDir() // no database: bd fails
+	wantError(t, Handle(addReq(scope, "r", "t", nil, "")), gungnir.TrackerErrorUnreachable)
+}
+
+func TestAddInvalid(t *testing.T) {
+	t.Setenv("PATH", fakeBD(t))
+	scope := t.TempDir()
+	seedDB(t, scope, fakeDB{})
+	nul := "a\x00b"
+	for name, req := range map[string]gungnir.TrackerRequest{
+		"empty title": addReq(scope, "r", "", nil, ""),
+		"lf title":    addReq(scope, "r", "a\nb", nil, ""),
+		"cr title":    addReq(scope, "r", "a\rb", nil, ""),
+		"nul title":   addReq(scope, "r", "a\x00b", nil, ""),
+		"nul body":    addReq(scope, "r", "t", &nul, ""),
+		"empty id":    addReq(scope, "", "t", nil, ""),
+	} {
+		ans := Handle(req)
+		wantError(t, ans, gungnir.TrackerErrorInvalid)
+		if name == "empty title" && !strings.Contains(ans.Error.Message, "the title is empty or holds a line break") {
+			t.Errorf("message %q", ans.Error.Message)
+		}
+		if name == "empty id" && ans.Error.Message != "add needs an id" {
+			t.Errorf("message %q", ans.Error.Message)
+		}
+	}
+	if calls := readCalls(t, scope); len(calls) != 0 {
+		t.Errorf("bd was called: %+v", calls)
+	}
+}
