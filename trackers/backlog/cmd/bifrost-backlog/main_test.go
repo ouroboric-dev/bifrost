@@ -61,18 +61,16 @@ func TestRunRefusesABadRequest(t *testing.T) {
 	}
 }
 
-func TestRunUnsupportedOps(t *testing.T) {
+func TestRunDeleteIsBuilt(t *testing.T) {
 	scope := t.TempDir()
 	if err := os.WriteFile(filepath.Join(scope, "backlog.md"), []byte("# Backlog\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, op := range []string{"delete"} {
-		code, out, _ := runWith(t, `{"version":1,"op":"`+op+`","target":{"scope":"`+scope+`"}}`)
-		m := decode(t, out)
-		e, _ := m["error"].(map[string]any)
-		if code != 0 || e == nil || e["kind"] != "unsupported" || e["message"] != op+" is not built yet" {
-			t.Errorf("%s: code %d, got %s", op, code, out)
-		}
+	code, out, _ := runWith(t, `{"version":1,"op":"delete","target":{"scope":"`+scope+`"}}`)
+	m := decode(t, out)
+	e, _ := m["error"].(map[string]any)
+	if code != 0 || e == nil || e["kind"] != "invalid" || e["message"] != "delete needs a key" {
+		t.Errorf("code %d, got %s", code, out)
 	}
 }
 
