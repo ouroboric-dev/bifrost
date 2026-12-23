@@ -213,3 +213,16 @@ func TestUpdateInvalid(t *testing.T) {
 		t.Errorf("bd was called: %+v", calls)
 	}
 }
+
+func TestUpdateDashArguments(t *testing.T) {
+	t.Setenv("PATH", fakeBD(t))
+	scope := t.TempDir()
+	seedOne(t, scope, nil)
+	req := updateReq(scope, "bd-1")
+	req.Comment, req.ID, req.Title = "- item", "c-1", "new"
+	wantOK(t, Handle(req))
+	if db := readDB(t, scope).Issues[0]; len(db.Comments) != 1 || !strings.HasPrefix(db.Comments[0].Text, "- item\n") || db.Title != "new" {
+		t.Errorf("issue %+v", db)
+	}
+	wantError(t, Handle(updateReq(scope, "-x")), gungnir.TrackerErrorNotFound)
+}

@@ -60,7 +60,7 @@ func Encode(ans gungnir.TrackerAnswer) ([]byte, error) {
 
 func get(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest) gungnir.TrackerAnswer {
 	const unreadable = "bd show answered output this adapter cannot read"
-	out, fail := runBD(req.Target.Scope, "--json", "show", req.Key)
+	out, fail := runBD(req.Target.Scope, "--json", "show", "--", req.Key)
 	if fail != nil {
 		return refuse(ans, classify(fail, true), fail.msg)
 	}
@@ -201,7 +201,7 @@ func update(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest) gungnir.Track
 	}
 	scope := req.Target.Scope
 
-	out, fail := runBD(scope, "--json", "show", req.Key)
+	out, fail := runBD(scope, "--json", "show", "--", req.Key)
 	if fail != nil {
 		return refuse(ans, classify(fail, true), fail.msg)
 	}
@@ -216,7 +216,7 @@ func update(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest) gungnir.Track
 		return ans
 	}
 
-	args := []string{"--json", "update", req.Key}
+	args := []string{"--json", "update"}
 	if req.Title != "" {
 		args = append(args, "--title="+req.Title)
 	}
@@ -226,7 +226,8 @@ func update(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest) gungnir.Track
 	if req.State != "" {
 		args = append(args, "--status="+req.State)
 	}
-	if len(args) > 3 {
+	if len(args) > 2 {
+		args = append(args, "--", req.Key)
 		if _, fail = runBD(scope, args...); fail != nil {
 			kind := updateFailure(scope, req, fail)
 			if kind == gungnir.TrackerErrorUnknownState {
@@ -253,7 +254,7 @@ func updateFailure(scope string, req gungnir.TrackerRequest, fail *bdFailure) gu
 	if strings.Contains(low, "invalid status") || strings.Contains(low, "unknown status") {
 		return gungnir.TrackerErrorUnknownState
 	}
-	if _, again := runBD(scope, "--json", "show", req.Key); again == nil {
+	if _, again := runBD(scope, "--json", "show", "--", req.Key); again == nil {
 		return gungnir.TrackerErrorTransitionRefused
 	}
 	return gungnir.TrackerErrorUnreachable
@@ -262,7 +263,7 @@ func updateFailure(scope string, req gungnir.TrackerRequest, fail *bdFailure) gu
 // addComment adds the comment unless one with the same id is there already.
 func addComment(scope string, req gungnir.TrackerRequest) *bdFailure {
 	marker := commentMarker + req.ID + " -->"
-	out, fail := runBD(scope, "--json", "comments", req.Key)
+	out, fail := runBD(scope, "--json", "comments", "--", req.Key)
 	if fail != nil {
 		return fail
 	}
@@ -275,6 +276,6 @@ func addComment(scope string, req gungnir.TrackerRequest) *bdFailure {
 			return nil
 		}
 	}
-	_, fail = runBD(scope, "--json", "comments", "add", req.Key, req.Comment+"\n"+marker)
+	_, fail = runBD(scope, "--json", "comments", "add", "--", req.Key, req.Comment+"\n"+marker)
 	return fail
 }

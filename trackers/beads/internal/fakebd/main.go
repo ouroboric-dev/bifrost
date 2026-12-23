@@ -118,6 +118,12 @@ func run(args []string) int {
 	if len(args) == 0 {
 		return fail(2, "fakebd: unknown command ")
 	}
+	if args[0] == "show" || args[0] == "update" || args[0] == "comments" {
+		var ok bool
+		if args, ok = positionalsFirst(args); !ok {
+			return fail(2, "fakebd: unknown flag, a positional argument starting with - needs --")
+		}
+	}
 	switch args[0] {
 	case "show":
 		return show(db, args[1:])
@@ -235,6 +241,31 @@ func create(dbPath string, db database, args []string) int {
 	out, _ := json.Marshal(is)
 	fmt.Println(string(out))
 	return 0
+}
+
+// positionalsFirst mimics bd's flag parser: arguments after "--" are
+// positional whatever they look like; before it, "-x" is a flag. The command
+// comes first, then the positionals, then the flags; ok is false when a flag
+// shows up in a command that has none.
+func positionalsFirst(args []string) ([]string, bool) {
+	out := []string{args[0]}
+	var flags []string
+	rest := args[1:]
+	for i, a := range rest {
+		if a == "--" {
+			out = append(out, rest[i+1:]...)
+			break
+		}
+		if strings.HasPrefix(a, "-") {
+			flags = append(flags, a)
+			continue
+		}
+		out = append(out, a)
+	}
+	if len(flags) > 0 && args[0] != "update" {
+		return nil, false
+	}
+	return append(out, flags...), true
 }
 
 func update(dbPath string, db database, args []string) int {
