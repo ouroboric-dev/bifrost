@@ -25,7 +25,7 @@ Bifrost holds Ouroboric's adapters between Yggdrasil and outside systems, one pr
 ## bifrost-backlog
 
 - The tracker type is `backlog.md`. The file is `<scope>/backlog.md`, where scope is `target.scope` of the request.
-- An item is a section that starts with `### B-nnn: <title>` and ends before the next line that starts with `### ` or `## `.
+- An item is a section that starts with `### B-nnn: <title>` and ends before the next heading of level two or three.
 - The six Stage words are `triage`, `ready`, `active`, `review`, `done` and `dropped`. The line `- **Stage:** <word>` holds the state of an item.
 - The line `- **Report:** <comment>` holds one comment; `<!-- ygg-comment-id: -->` at its end holds the id of the comment.
 - The line `Next id: B-nnn` before the first item says which number `add` takes next. `delete` leaves it as it is.
