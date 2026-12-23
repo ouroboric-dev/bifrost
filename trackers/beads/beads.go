@@ -1,0 +1,300 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+// Package beads answers the tracker adapter protocol for beads.
+package beads
+
+import (
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/ouroboric-dev/gungnir"
+)
+
+// Handle answers one request.
+func Handle(req gungnir.TrackerRequest) gungnir.TrackerAnswer {
+	ans := gungnir.TrackerAnswer{Version: gungnir.TrackerProtocolVersion, Op: req.Op}
+	if req.Version != gungnir.TrackerProtocolVersion {
+		return refuse(ans, gungnir.TrackerErrorInvalid,
+			fmt.Sprintf("the request has version %d; this adapter speaks version 1", req.Version))
+	}
+	switch req.Op {
+	case gungnir.TrackerOpDescribe:
+		ans.Versions = []int{gungnir.TrackerProtocolVersion}
+		ans.Tracker = "beads"
+		ans.Public = "unknown"
+		ans.Can = &gungnir.TrackerCan{Comment: true, Edit: true, State: true, Add: true, Delete: true}
+		ans.Fields = []string{"parent", "depends_on", "priority", "labels"}
+		return ans
+	case gungnir.TrackerOpGet, gungnir.TrackerOpList, gungnir.TrackerOpAdd, gungnir.TrackerOpUpdate, gungnir.TrackerOpDelete:
+		if req.Target == nil || req.Target.Scope == "" {
+			return refuse(ans, gungnir.TrackerErrorInvalid, "the request has no target.scope")
+		}
+		if req.Op == gungnir.TrackerOpGet {
+			return get(ans, req)
+		}
+		if req.Op == gungnir.TrackerOpList {
+			return list(ans, req)
+		}
+		if req.Op == gungnir.TrackerOpAdd {
+			return add(ans, req)
+		}
+		if req.Op == gungnir.TrackerOpUpdate {
+			return update(ans, req)
+		}
+		return remove(ans, req)
+	}
+	return refuse(ans, gungnir.TrackerErrorInvalid, fmt.Sprintf("the op %s is not known", string(req.Op)))
+}
+
+func refuse(ans gungnir.TrackerAnswer, kind gungnir.TrackerErrorKind, msg string) gungnir.TrackerAnswer {
+	ans.Error = &gungnir.TrackerError{Kind: kind, Message: msg}
+	return ans
+}
+
+// Encode marshals an answer.
+func Encode(ans gungnir.TrackerAnswer) ([]byte, error) {
+	return json.Marshal(ans)
+}
+
+func get(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest) gungnir.TrackerAnswer {
+	const unreadable = "bd show answered output this adapter cannot read"
+	out, fail := runBD(req.Target.Scope, "--json", "show", "--", req.Key)
+	if fail != nil {
+		return refuse(ans, classify(fail, true), fail.msg)
+	}
+	issues, err := parseIssues(out)
+	if err != nil || len(issues) != 1 || issues[0].ID != req.Key {
+		return refuse(ans, gungnir.TrackerErrorUnreachable, unreadable)
+	}
+	item, err := issues[0].wire()
+	if err != nil {
+		return refuse(ans, gungnir.TrackerErrorUnreachable, unreadable)
+	}
+	ans.Item = &item
+	return ans
+}
+
+const unreadableList = "bd list answered output this adapter cannot read"
+
+func list(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest) gungnir.TrackerAnswer {
+	out, fail := runBD(req.Target.Scope, "--json", "list", "--all", "--limit", "0")
+	if fail != nil {
+		return refuse(ans, classify(fail, false), fail.msg)
+	}
+	issues, err := parseIssues(out)
+	if err != nil {
+		return refuse(ans, gungnir.TrackerErrorUnreachable, unreadableList)
+	}
+	items := []gungnir.TrackerWireItem{}
+	for _, is := range issues {
+		item, err := is.wire()
+		if err != nil {
+			return refuse(ans, gungnir.TrackerErrorUnreachable, unreadableList)
+		}
+		if len(req.States) == 0 || slices.Contains(req.States, is.Status) {
+			items = append(items, item)
+		}
+	}
+	ans.Items = items
+	return ans
+}
+
+const unreadableAdd = "bd answered output this adapter cannot read"
+
+// bdNewStatus is the status bd gives a new issue.
+const bdNewStatus = "open"
+
+func add(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest) gungnir.TrackerAnswer {
+	body := ""
+	if req.Body != nil {
+		body = *req.Body
+	}
+	switch {
+	case req.Title == "" || strings.ContainsAny(req.Title, "\x00\n\r"):
+		return refuse(ans, gungnir.TrackerErrorInvalid, "the title is empty or holds a line break")
+	case req.ID == "":
+		return refuse(ans, gungnir.TrackerErrorInvalid, "add needs an id")
+	case strings.Contains(body, "\x00"), strings.Contains(req.ID, "\x00"):
+		return refuse(ans, gungnir.TrackerErrorInvalid, "the request holds a NUL byte")
+	}
+	scope := req.Target.Scope
+	ref := "ygg-add:" + req.ID
+
+	out, fail := runBD(scope, "--json", "list", "--all", "--limit", "0")
+	if fail != nil {
+		return refuse(ans, gungnir.TrackerErrorUnreachable, fail.msg)
+	}
+	existing, err := parseIssues(out)
+	if err != nil {
+		return refuse(ans, gungnir.TrackerErrorUnreachable, unreadableList)
+	}
+	var current *bdIssue
+	for i := range existing {
+		if existing[i].ExternalRef == ref {
+			current = &existing[i]
+			break
+		}
+	}
+	created := current == nil
+	if created {
+		out, fail = runBD(scope, "--json", "create", "--title="+req.Title, "--description="+body, "--external-ref="+ref)
+		if fail != nil {
+			return refuse(ans, gungnir.TrackerErrorUnreachable, fail.msg)
+		}
+		made, err := parseIssues(out)
+		if err != nil || len(made) != 1 || made[0].ID == "" {
+			return refuse(ans, gungnir.TrackerErrorUnreachable, unreadableAdd)
+		}
+		current = &made[0]
+	}
+	id := current.ID
+
+	// A repeated add finishes a first one that stopped before its status was set, and moves nothing else: an issue
+	// that has left bd's default status may have been moved by a person.
+	if req.State != "" && current.Status != req.State && (created || current.Status == bdNewStatus) {
+		if _, fail = runBD(scope, "--json", "update", id, "--status="+req.State); fail != nil {
+			low := strings.ToLower(fail.msg)
+			if !strings.Contains(low, "invalid status") && !strings.Contains(low, "unknown status") {
+				return refuse(ans, gungnir.TrackerErrorUnreachable, fail.msg)
+			}
+			if created {
+				if _, del := runBD(scope, "--json", "delete", id, "--force"); del != nil {
+					return refuse(ans, gungnir.TrackerErrorUnreachable, del.msg)
+				}
+			}
+			return refuse(ans, gungnir.TrackerErrorUnknownState, "bd has no status "+req.State)
+		}
+	}
+
+	out, fail = runBD(scope, "--json", "show", id)
+	if fail != nil {
+		return refuse(ans, gungnir.TrackerErrorUnreachable, fail.msg)
+	}
+	shown, err := parseIssues(out)
+	if err != nil || len(shown) != 1 {
+		return refuse(ans, gungnir.TrackerErrorUnreachable, unreadableAdd)
+	}
+	return addAnswer(ans, shown[0])
+}
+
+func addAnswer(ans gungnir.TrackerAnswer, is bdIssue) gungnir.TrackerAnswer {
+	item, err := is.wire()
+	if err != nil {
+		return refuse(ans, gungnir.TrackerErrorUnreachable, unreadableAdd)
+	}
+	ans.Item = &item
+	return ans
+}
+
+// remove deletes the issue; --force keeps bd from asking for a confirmation.
+func remove(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest) gungnir.TrackerAnswer {
+	if req.Key == "" || strings.HasPrefix(req.Key, "-") || strings.Contains(req.Key, "\x00") {
+		return refuse(ans, gungnir.TrackerErrorInvalid, "the key is empty, starts with - or holds a NUL byte")
+	}
+	if _, fail := runBD(req.Target.Scope, "--json", "delete", req.Key, "--force"); fail != nil {
+		return refuse(ans, classify(fail, true), fail.msg)
+	}
+	return ans
+}
+
+const commentMarker = "<!-- ygg-comment-id: "
+
+type bdComment struct {
+	Text string `json:"text"`
+}
+
+func update(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest) gungnir.TrackerAnswer {
+	body := ""
+	if req.Body != nil {
+		body = *req.Body
+	}
+	switch {
+	case strings.ContainsAny(req.Title, "\x00\n\r"):
+		return refuse(ans, gungnir.TrackerErrorInvalid, "the title holds a NUL or a line break")
+	case req.Comment != "" && req.ID == "":
+		return refuse(ans, gungnir.TrackerErrorInvalid, "a comment needs an id")
+	case strings.Contains(body, "\x00"), strings.Contains(req.Comment, "\x00"), strings.Contains(req.ID, "\x00"):
+		return refuse(ans, gungnir.TrackerErrorInvalid, "the request holds a NUL byte")
+	}
+	scope := req.Target.Scope
+
+	out, fail := runBD(scope, "--json", "show", "--", req.Key)
+	if fail != nil {
+		return refuse(ans, classify(fail, true), fail.msg)
+	}
+	shown, err := parseIssues(out)
+	if err != nil || len(shown) != 1 {
+		return refuse(ans, gungnir.TrackerErrorUnreachable, unreadableAdd)
+	}
+	if req.Expected != "" && shown[0].Status != req.Expected {
+		ans = refuse(ans, gungnir.TrackerErrorMoved,
+			fmt.Sprintf("%s is %s, not %s", req.Key, shown[0].Status, req.Expected))
+		ans.Error.State = shown[0].Status
+		return ans
+	}
+
+	args := []string{"--json", "update"}
+	if req.Title != "" {
+		args = append(args, "--title="+req.Title)
+	}
+	if req.Body != nil {
+		args = append(args, "--description="+body)
+	}
+	if req.State != "" {
+		args = append(args, "--status="+req.State)
+	}
+	if len(args) > 2 {
+		args = append(args, "--", req.Key)
+		if _, fail = runBD(scope, args...); fail != nil {
+			kind := updateFailure(scope, req, fail)
+			if kind == gungnir.TrackerErrorUnknownState {
+				return refuse(ans, kind, "bd has no status "+req.State)
+			}
+			return refuse(ans, kind, fail.msg)
+		}
+	}
+
+	if req.Comment != "" {
+		if fail := addComment(scope, req); fail != nil {
+			return refuse(ans, gungnir.TrackerErrorUnreachable, fail.msg)
+		}
+	}
+	return ans
+}
+
+// updateFailure says what a failed bd update means.
+func updateFailure(scope string, req gungnir.TrackerRequest, fail *bdFailure) gungnir.TrackerErrorKind {
+	if req.State == "" || fail.missing {
+		return gungnir.TrackerErrorUnreachable
+	}
+	low := strings.ToLower(fail.msg)
+	if strings.Contains(low, "invalid status") || strings.Contains(low, "unknown status") {
+		return gungnir.TrackerErrorUnknownState
+	}
+	if _, again := runBD(scope, "--json", "show", "--", req.Key); again == nil {
+		return gungnir.TrackerErrorTransitionRefused
+	}
+	return gungnir.TrackerErrorUnreachable
+}
+
+// addComment adds the comment unless one with the same id is there already.
+func addComment(scope string, req gungnir.TrackerRequest) *bdFailure {
+	marker := commentMarker + req.ID + " -->"
+	out, fail := runBD(scope, "--json", "comments", "--", req.Key)
+	if fail != nil {
+		return fail
+	}
+	var have []bdComment
+	if err := json.Unmarshal(out, &have); err != nil {
+		return &bdFailure{msg: "bd comments answered output this adapter cannot read"}
+	}
+	for _, c := range have {
+		if c.Text == marker || strings.HasSuffix(c.Text, "\n"+marker) {
+			return nil
+		}
+	}
+	_, fail = runBD(scope, "--json", "comments", "add", "--", req.Key, req.Comment+"\n"+marker)
+	return fail
+}
