@@ -98,7 +98,7 @@ func TestDescribeNoToken(t *testing.T) {
 }
 
 func TestDescribeScope(t *testing.T) {
-	for _, scope := range []string{"", "acme", "acme/shop/x", "/shop", "acme/", "ac me/shop", "acme/sh?op", strings.Repeat("a", 101) + "/x"} {
+	for _, scope := range []string{"", "acme", "acme/shop/x", "/shop", "acme/", "ac me/shop", "acme/sh?op", "../..", "./x", "acme/.", "acme/..", strings.Repeat("a", 101) + "/x"} {
 		ans := doDescribe("http://127.0.0.1:1", scope, "", nil)
 		if kindOfAnswer(ans) != gungnir.TrackerErrorInvalid || ans.Error.Message != "scope must be owner/repo" {
 			t.Errorf("scope %q: %+v", scope, ans.Error)

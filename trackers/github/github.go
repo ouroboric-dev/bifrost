@@ -66,7 +66,7 @@ func splitScope(scope string) (owner, repo string, ok bool) {
 }
 
 func namePart(s string) bool {
-	if s == "" || len(s) > 100 {
+	if s == "" || s == "." || s == ".." || len(s) > 100 {
 		return false
 	}
 	for _, r := range s {
