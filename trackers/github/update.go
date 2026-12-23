@@ -46,14 +46,14 @@ func update(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest, token string)
 		ans.Error = bad
 		return ans
 	}
-	if req.Title != "" || req.Body != nil || req.Comment != "" {
-		return refuse(ans, gungnir.TrackerErrorUnsupported, "update of title, body and comment is not built yet")
+	if req.Comment != "" && req.ID == "" {
+		return refuse(ans, gungnir.TrackerErrorInvalid, "a comment needs an id")
 	}
-	if req.State == "" {
+	if req.Title == "" && req.Body == nil && req.Comment == "" && req.State == "" {
 		return ans
 	}
 	words := stateWords(req.MappedStates)
-	if !slices.Contains(words, req.State) {
+	if req.State != "" && !slices.Contains(words, req.State) {
 		ans.Error = &gungnir.TrackerError{
 			Kind:    gungnir.TrackerErrorUnknownState,
 			Message: fmt.Sprintf("the state %s is not one of the mapped states", req.State),
@@ -97,29 +97,75 @@ func update(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest, token string)
 		}
 	}
 	patch := map[string]any{}
-	labels := keep
-	switch req.State {
-	case "open":
-	case "closed:completed", "closed:not_planned":
-		patch["state"] = "closed"
-		patch["state_reason"] = req.State[len("closed:"):]
-	default:
-		labels = append(slices.Clone(keep), req.State)
-	}
-	if req.State != "closed:completed" && req.State != "closed:not_planned" && is.State == "closed" {
-		patch["state"] = "open"
-	}
-	if !sameSet(labels, have) {
-		if labels == nil {
-			labels = []string{}
+	if req.State != "" {
+		labels := keep
+		switch req.State {
+		case "open":
+		case "closed:completed", "closed:not_planned":
+			patch["state"] = "closed"
+			patch["state_reason"] = req.State[len("closed:"):]
+		default:
+			labels = append(slices.Clone(keep), req.State)
 		}
-		patch["labels"] = labels
+		if req.State != "closed:completed" && req.State != "closed:not_planned" && is.State == "closed" {
+			patch["state"] = "open"
+		}
+		if !sameSet(labels, have) {
+			if labels == nil {
+				labels = []string{}
+			}
+			patch["labels"] = labels
+		}
 	}
-	if len(patch) == 0 {
-		return ans
+	if req.Title != "" {
+		patch["title"] = req.Title
 	}
-	if _, fail := c.patch(path, patch); fail != nil {
-		ans.Error = fail
+	if req.Body != nil {
+		cur := ""
+		if is.Body != nil {
+			cur = *is.Body
+		}
+		patch["body"] = withMarker(*req.Body, currentMarker(cur))
+	}
+	if len(patch) > 0 {
+		if _, fail := c.patch(path, patch); fail != nil {
+			ans.Error = fail
+			return ans
+		}
+	}
+	if req.Comment != "" {
+		ans.Error = writeComment(c, repoPath, path, req.ID, req.Comment)
 	}
 	return ans
+}
+
+// writeComment edits the comment of id, or creates it when the issue has none.
+func writeComment(c *client, repoPath, issuePath, id, text string) *gungnir.TrackerError {
+	marker := commentMarker(id)
+	pages, fail := c.getAll(issuePath + "/comments?per_page=100")
+	if fail != nil {
+		return fail
+	}
+	want := withMarker(text, marker)
+	for _, page := range pages {
+		var comments []struct {
+			ID   int64  `json:"id"`
+			Body string `json:"body"`
+		}
+		if err := json.Unmarshal(page, &comments); err != nil {
+			return &gungnir.TrackerError{Kind: gungnir.TrackerErrorUnreachable, Message: "GitHub answered comments this adapter cannot read"}
+		}
+		for _, cm := range comments {
+			if lastLine(cm.Body) != marker {
+				continue
+			}
+			if cm.Body == want {
+				return nil
+			}
+			_, fail := c.patch(repoPath+"/issues/comments/"+strconv.FormatInt(cm.ID, 10), map[string]any{"body": want})
+			return fail
+		}
+	}
+	_, fail = c.post(issuePath+"/comments", map[string]any{"body": want})
+	return fail
 }

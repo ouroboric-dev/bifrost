@@ -111,6 +111,16 @@ func (c *client) patch(path string, payload any) ([]byte, *gungnir.TrackerError)
 	return body, fail
 }
 
+// post sends POST <base><path> with a JSON payload and returns the body of a 2xx answer.
+func (c *client) post(path string, payload any) ([]byte, *gungnir.TrackerError) {
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return nil, &gungnir.TrackerError{Kind: gungnir.TrackerErrorInvalid, Message: "the comment cannot be encoded"}
+	}
+	body, _, fail := c.send(http.MethodPost, c.base+path, data)
+	return body, fail
+}
+
 // send sends one request to a full URL and returns the body and Link headers of a 2xx answer.
 func (c *client) send(method, target string, payload []byte) ([]byte, []string, *gungnir.TrackerError) {
 	var rd io.Reader

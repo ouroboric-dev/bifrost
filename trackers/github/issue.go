@@ -3,6 +3,7 @@
 package github
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -16,6 +17,35 @@ import (
 const needMappedStates = "bifrost-github needs mapped_states: use a ygg that sends them (B-575)"
 
 var markerLine = regexp.MustCompile(`^<!-- ygg-add-id=[0-9a-f]* -->$`)
+
+// addMarker is the marker line of an issue added with id.
+func addMarker(id string) string { return "<!-- ygg-add-id=" + hex.EncodeToString([]byte(id)) + " -->" }
+
+// commentMarker is the marker line of the comment written for id.
+func commentMarker(id string) string {
+	return "<!-- ygg-comment-id=" + hex.EncodeToString([]byte(id)) + " -->"
+}
+
+// lastLine returns the text after the last newline of a body.
+func lastLine(body string) string {
+	return body[strings.LastIndex(body, "\n")+1:]
+}
+
+// currentMarker returns the add marker on the last line of body, or the empty marker.
+func currentMarker(body string) string {
+	if l := lastLine(body); markerLine.MatchString(l) {
+		return l
+	}
+	return addMarker("")
+}
+
+// withMarker writes text and marker as the adapter does: the marker alone when text is empty.
+func withMarker(text, marker string) string {
+	if text == "" {
+		return marker
+	}
+	return text + "\n\n" + marker
+}
 
 // wireIssue is the part of a GitHub issue this adapter reads.
 type wireIssue struct {

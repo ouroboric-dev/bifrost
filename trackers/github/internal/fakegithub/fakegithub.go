@@ -36,9 +36,16 @@ type Issue struct {
 	PullRequest bool
 }
 
+type comment struct {
+	id     int
+	number int
+	body   string
+}
+
 type repo struct {
-	private *bool
-	issues  map[int]Issue
+	private  *bool
+	issues   map[int]Issue
+	comments []comment
 }
 
 // Fake is a running fake GitHub API.
@@ -54,6 +61,7 @@ type Fake struct {
 	failPages   map[int]bool
 	nextBase    string
 	requests    []Request
+	commentSeq  int
 }
 
 // New starts a fake. Close it when done.
@@ -81,6 +89,34 @@ func (f *Fake) AddIssue(owner, name string, is Issue) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.repos[owner+"/"+name].issues[is.Number] = is
+}
+
+// AddComment adds a comment to an issue and returns its id.
+func (f *Fake) AddComment(owner, name string, number int, body string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.addComment(owner+"/"+name, number, body)
+}
+
+func (f *Fake) addComment(key string, number int, body string) int {
+	f.commentSeq++
+	rp := f.repos[key]
+	rp.comments = append(rp.comments, comment{id: f.commentSeq, number: number, body: body})
+	f.repos[key] = rp
+	return f.commentSeq
+}
+
+// Comments returns the bodies of the comments of an issue, oldest first.
+func (f *Fake) Comments(owner, name string, number int) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for _, c := range f.repos[owner+"/"+name].comments {
+		if c.number == number {
+			out = append(out, c.body)
+		}
+	}
+	return out
 }
 
 // SetToken sets the token the fake accepts; a request without the matching bearer is refused with 401. With no token set, a request with no credential is accepted.
@@ -155,6 +191,15 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	if len(parts) == 6 && parts[0] == "repos" && parts[3] == "issues" && parts[5] == "comments" {
+		if _, ok := f.repos[parts[1]+"/"+parts[2]]; ok && f.issueComments(w, r, parts, raw) {
+			return
+		}
+	}
+	if r.Method == http.MethodPatch && len(parts) == 6 && parts[0] == "repos" && parts[3] == "issues" && parts[4] == "comments" {
+		f.patchComment(w, parts, raw)
+		return
+	}
 	if r.Method == http.MethodPatch && len(parts) == 5 && parts[0] == "repos" && parts[3] == "issues" {
 		f.patch(w, parts, raw)
 		return
@@ -186,6 +231,84 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		is, ok := f.repos[parts[1]+"/"+parts[2]].issues[n]
 		if err == nil && ok {
 			writeJSON(w, http.StatusOK, issueJSON(is))
+			return
+		}
+	}
+	writeJSON(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
+}
+
+// issueComments serves the list and the creation of comments; it says whether it answered.
+func (f *Fake) issueComments(w http.ResponseWriter, r *http.Request, parts []string, raw []byte) bool {
+	key := parts[1] + "/" + parts[2]
+	n, err := strconv.Atoi(parts[4])
+	if _, ok := f.repos[key].issues[n]; err != nil || !ok {
+		return false
+	}
+	switch r.Method {
+	case http.MethodPost:
+		var in struct {
+			Body string `json:"body"`
+		}
+		if json.Unmarshal(raw, &in) != nil {
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"message": "Problems parsing JSON"})
+			return true
+		}
+		id := f.addComment(key, n, in.Body)
+		writeJSON(w, http.StatusCreated, map[string]any{"id": id, "body": in.Body})
+		return true
+	case http.MethodGet:
+		q := r.URL.Query()
+		perPage, err := strconv.Atoi(q.Get("per_page"))
+		if err != nil || perPage < 1 {
+			perPage = 30
+		}
+		perPage = min(perPage, 100)
+		page, err := strconv.Atoi(q.Get("page"))
+		if err != nil || page < 1 {
+			page = 1
+		}
+		var all []comment
+		for _, c := range f.repos[key].comments {
+			if c.number == n {
+				all = append(all, c)
+			}
+		}
+		start := min((page-1)*perPage, len(all))
+		end := min(start+perPage, len(all))
+		out := []map[string]any{}
+		for _, c := range all[start:end] {
+			out = append(out, map[string]any{"id": c.id, "body": c.body})
+		}
+		if end < len(all) {
+			base := f.srv.URL
+			if f.nextBase != "" {
+				base = f.nextBase
+			}
+			next := url.Values{"per_page": {strconv.Itoa(perPage)}, "page": {strconv.Itoa(page + 1)}}
+			w.Header().Set("Link", "<"+base+r.URL.Path+"?"+next.Encode()+">; rel=\"next\"")
+		}
+		writeJSON(w, http.StatusOK, out)
+		return true
+	}
+	return false
+}
+
+// patchComment replaces the body of a comment.
+func (f *Fake) patchComment(w http.ResponseWriter, parts []string, raw []byte) {
+	key := parts[1] + "/" + parts[2]
+	id, err := strconv.Atoi(parts[5])
+	var in struct {
+		Body *string `json:"body"`
+	}
+	if err != nil || json.Unmarshal(raw, &in) != nil || in.Body == nil {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"message": "Problems parsing JSON"})
+		return
+	}
+	rp := f.repos[key]
+	for i, c := range rp.comments {
+		if c.id == id {
+			rp.comments[i].body = *in.Body
+			writeJSON(w, http.StatusOK, map[string]any{"id": id, "body": *in.Body})
 			return
 		}
 	}
