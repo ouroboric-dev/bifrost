@@ -247,14 +247,7 @@ func nextIDLine(f *file) (line int, num uint64, ok bool) {
 	}
 	for i := 0; i < end; i++ {
 		rest, found := strings.CutPrefix(f.lines[i], "Next id: B-")
-		if !found || rest == "" {
-			continue
-		}
-		digits := true
-		for _, c := range rest {
-			digits = digits && c >= '0' && c <= '9'
-		}
-		if !digits {
+		if !found {
 			continue
 		}
 		n, err := strconv.ParseUint(rest, 10, 64)
@@ -351,16 +344,21 @@ func add(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest, path string, f *
 	if at == len(f.data) && at > 0 && f.data[at-1] != '\n' {
 		ins = "\n" + ins
 	}
-	out := string(f.data[:at]) + ins + string(f.data[at:])
+	// Both edits are placed by offsets in the original file; the later one goes first.
+	nextAt, nextEnd, nextText := 0, 0, ""
 	if hasNext {
-		from := lineOffset(f, nextLine)
-		if from >= at {
-			from += len(ins)
-		}
-		end := from + len(f.lines[nextLine])
-		out = out[:from] + "Next id: " + key(number+1) + out[end:]
+		nextAt = lineOffset(f, nextLine)
+		nextEnd = nextAt + len(f.lines[nextLine])
+		nextText = "Next id: " + key(number+1)
 	} else {
-		out = withNextID(out, number+1)
+		nextAt, nextText = nextIDInsert(f, number+1)
+		nextEnd = nextAt
+	}
+	var out string
+	if nextAt > at {
+		out = string(f.data[:at]) + ins + string(f.data[at:nextAt]) + nextText + string(f.data[nextEnd:])
+	} else {
+		out = string(f.data[:nextAt]) + nextText + string(f.data[nextEnd:at]) + ins + string(f.data[at:])
 	}
 	if err := writeFile(path, []byte(out)); err != nil {
 		return invalid(fmt.Sprintf("%s cannot be written: %v", path, err))
@@ -369,29 +367,28 @@ func add(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest, path string, f *
 	return get(ans, req, path, parse([]byte(out)))
 }
 
-// withNextID adds the Next id line after the first "# " line, or after the front matter, or first.
-func withNextID(data string, number uint64) string {
-	f := parse([]byte(data))
+// nextIDInsert gives the offset and the text that add the Next id line after the first "# " line
+// outside the front matter, or after the front matter, or first.
+func nextIDInsert(f *file, number uint64) (int, string) {
 	line := "Next id: " + key(number) + "\n"
-	for i, l := range f.lines {
-		if !strings.HasPrefix(l, "# ") {
+	start := 0
+	if len(f.lines) > 0 && f.lines[0] == "---" {
+		for i := 1; i < len(f.lines); i++ {
+			if f.lines[i] == "---" {
+				start = i + 1
+				break
+			}
+		}
+	}
+	for i := start; i < len(f.lines); i++ {
+		if !strings.HasPrefix(f.lines[i], "# ") {
 			continue
 		}
 		ins := "\n" + line
 		if i+1 < len(f.lines) && f.lines[i+1] != "" {
 			ins += "\n"
 		}
-		at := lineOffset(f, i+1)
-		return data[:at] + ins + data[at:]
+		return lineOffset(f, i+1), ins
 	}
-	at := 0
-	if f.lines[0] == "---" {
-		for i := 1; i < len(f.lines); i++ {
-			if f.lines[i] == "---" {
-				at = lineOffset(f, i+1)
-				break
-			}
-		}
-	}
-	return data[:at] + line + data[at:]
+	return lineOffset(f, start), line
 }

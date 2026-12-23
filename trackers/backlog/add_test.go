@@ -96,6 +96,21 @@ func TestAdd(t *testing.T) {
 			t.Fatalf("file = %q, ans %+v", got, ans)
 		}
 	})
+	t.Run("a comment in the front matter is not the heading", func(t *testing.T) {
+		scope := scopeWith(t, "---\n# note\n---\n# T\n")
+		Handle(addReq(scope, "y", "ready", "", nil))
+		if got := readBack(t, scope); !strings.HasPrefix(got, "---\n# note\n---\n# T\n\nNext id: B-002\n") {
+			t.Fatalf("file = %q", got)
+		}
+	})
+	t.Run("a body line starting with # is not the heading", func(t *testing.T) {
+		scope := scopeWith(t, "text\n")
+		ans := Handle(addReq(scope, "y", "ready", "", strp("# x")))
+		if got := call(gungnir.TrackerOpGet, scope, "B-001"); ans.Error != nil || got.Item == nil || got.Item.Body != "# x" ||
+			!strings.HasPrefix(readBack(t, scope), "Next id: B-002\ntext\n") {
+			t.Fatalf("file = %q, got %+v", readBack(t, scope), got)
+		}
+	})
 	t.Run("bodies come back byte for byte", func(t *testing.T) {
 		for _, body := range []string{hostileBody, "body", "", "line\n"} {
 			scope := scopeWith(t, "# B\n\n## Open\n")
