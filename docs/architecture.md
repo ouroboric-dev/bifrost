@@ -14,7 +14,7 @@ Bifrost holds Ouroboric's adapters between Yggdrasil and outside systems, one pr
 
 - Hold Ouroboric's adapters between Yggdrasil and outside systems, one program for each integration. `ygg` knows an
   adapter only by its program's name.
-- Task tracker adapters live in `trackers/`, and code that only they share in `trackers/internal/`. `bifrost-backlog`, in `trackers/backlog/`, adapts a `backlog.md` file in the operator's working copy (see §bifrost-backlog). `bifrost-beads`, in `trackers/beads/`, adapts a beads database through the operator's installed `bd` program (see §bifrost-beads).
+- Task tracker adapters live in `trackers/`, and code that only they share in `trackers/internal/`. `bifrost-backlog`, in `trackers/backlog/`, adapts a `backlog.md` file in the operator's working copy (see §bifrost-backlog). `bifrost-beads`, in `trackers/beads/`, adapts a beads database through the operator's installed `bd` program (see §bifrost-beads). `bifrost-github`, in `trackers/github/`, adapts the issues of one GitHub repository through GitHub's REST API (see §bifrost-github).
 - An adapter runs on the operator's machine, with the one credential the operator names, never in a sandbox.
 
 ## Depends on
@@ -61,6 +61,21 @@ Bifrost holds Ouroboric's adapters between Yggdrasil and outside systems, one pr
 - Written from the documentation of bd; not yet tried with any real bd, only with a fake bd in the tests. No bd version is named as tested.
 - Beads changes fast, and one of its upgrades cannot be undone: back up the database before upgrading bd.
 - The adapter runs on the operator's machine, never in a sandbox, and writes no credential to its output.
+
+## bifrost-github
+
+- It speaks Gungnir's tracker adapter protocol version 1. It is built from `trackers/github/cmd/bifrost-github`, and a project names it as `tracker.type: github`.
+- Scope (`target.scope`) is the repository as `owner/repo`, for example `acme/shop`. The `url` is the API base, for example `https://api.github.com`, which is the default when none is given.
+- A state is a label named in `mapped_states`, or `open`, `closed:completed` or `closed:not_planned`. A label not in `mapped_states` is never a state. An open issue with two state labels is invalid, and `list` leaves it out. Every request but describe needs `mapped_states` (B-575).
+- A repeated `add` with the same id opens nothing. If the item was to start closed and the issue it finds is still `open`, the adapter closes it, so that an `add` whose close failed is finished by its retry.
+- A redirect is followed on the same host only, and never when it would change the method: a write answered 301, 302 or 303 is an error. An issue that was transferred elsewhere is not found.
+- `url` must be `https`, except for a loopback host.
+- A 403 with `retry-after`, or one that names the secondary rate limit, is `rate_limited`.
+- The key is `owner/repo#<number>` and the ref is the node id of the issue. The adapter fills `url` and `labels`.
+- `delete` needs a token with admin rights; without them it answers `unsupported`. Deleting cannot be undone.
+- The token comes only from `YGG_TRACKER_TOKEN`, and goes only to the host of the API base.
+- The adapter runs on the operator's machine, never in a sandbox.
+- It has been tried only against a fake GitHub API in the tests, not against real GitHub. GitHub Enterprise is not tested.
 
 ## Source
 

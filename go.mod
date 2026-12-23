@@ -2,7 +2,7 @@ module github.com/ouroboric-dev/bifrost
 
 go 1.26.0
 
-require github.com/ouroboric-dev/gungnir v0.0.0-20261223101921-18d844deef89
+require github.com/ouroboric-dev/gungnir v0.0.0-20261223153558-2e407a6d3cb7
 
 require (
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3 // indirect
