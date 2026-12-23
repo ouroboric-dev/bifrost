@@ -54,7 +54,7 @@ type fakeCall struct {
 func fakeBD(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	out, err := exec.Command("go", "build", "-buildvcs=false", "-o", filepath.Join(dir, "bd"), "./internal/fakebd").CombinedOutput()
+	out, err := exec.Command("go", "build", "-buildvcs=false", "-o", filepath.Join(dir, "bd"), "./internal/fakebd").CombinedOutput() //nolint:gosec // builds the fake bd from a fixed path
 	if err != nil {
 		t.Fatalf("building the fake bd: %v\n%s", err, out)
 	}
@@ -77,7 +77,7 @@ func seedDB(t *testing.T, scope string, db fakeDB) {
 
 func readDB(t *testing.T, scope string) fakeDB {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(scope, ".beads", "fakebd.json"))
+	data, err := os.ReadFile(filepath.Join(scope, ".beads", "fakebd.json")) //nolint:gosec // test file in a temporary folder
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func readDB(t *testing.T, scope string) fakeDB {
 
 func readCalls(t *testing.T, scope string) []fakeCall {
 	t.Helper()
-	f, err := os.Open(filepath.Join(scope, ".beads", "fakebd-calls.jsonl"))
+	f, err := os.Open(filepath.Join(scope, ".beads", "fakebd-calls.jsonl")) //nolint:gosec // test file in a temporary folder
 	if os.IsNotExist(err) {
 		return nil
 	}

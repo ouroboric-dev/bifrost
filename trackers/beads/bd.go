@@ -76,7 +76,7 @@ func runBD(scope string, args ...string) ([]byte, *bdFailure) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), bdTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, path, args...)
+	cmd := exec.CommandContext(ctx, path, args...) //nolint:gosec // path from LookPath("bd"); arguments are fixed by the adapter, no shell
 	cmd.Dir = scope
 	cmd.Env = bdEnv(scope)
 	stdout := &limitWriter{max: maxBDOutput}

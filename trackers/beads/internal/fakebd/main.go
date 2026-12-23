@@ -99,7 +99,7 @@ func run(args []string) int {
 	if dbPath == "" {
 		return fail(1, "Error: no beads database found")
 	}
-	raw, err := os.ReadFile(dbPath)
+	raw, err := os.ReadFile(dbPath) //nolint:gosec // the fake bd reads the database it was pointed at, by design
 	if err != nil {
 		return fail(1, "Error: no beads database found")
 	}
