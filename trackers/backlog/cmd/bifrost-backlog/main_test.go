@@ -66,7 +66,7 @@ func TestRunUnsupportedOps(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(scope, "backlog.md"), []byte("# Backlog\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, op := range []string{"update", "delete"} {
+	for _, op := range []string{"delete"} {
 		code, out, _ := runWith(t, `{"version":1,"op":"`+op+`","target":{"scope":"`+scope+`"}}`)
 		m := decode(t, out)
 		e, _ := m["error"].(map[string]any)

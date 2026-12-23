@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -43,6 +44,8 @@ func Handle(req gungnir.TrackerRequest) gungnir.TrackerAnswer {
 			return list(ans, req, f)
 		case gungnir.TrackerOpAdd:
 			return add(ans, req, path, f)
+		case gungnir.TrackerOpUpdate:
+			return update(ans, req, path, f)
 		}
 		return refuse(ans, gungnir.TrackerErrorUnsupported, string(req.Op)+" is not built yet")
 	}
@@ -391,4 +394,143 @@ func nextIDInsert(f *file, number uint64) (int, string) {
 		return lineOffset(f, i+1), ins
 	}
 	return lineOffset(f, start), line
+}
+
+var lineBreaks = strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ")
+
+func unknownState(ans gungnir.TrackerAnswer, state string) gungnir.TrackerAnswer {
+	known := stageNames()
+	ans = refuse(ans, gungnir.TrackerErrorUnknownState,
+		fmt.Sprintf("state %q is not one of %s", state, strings.Join(known, ", ")))
+	ans.Error.States = known
+	return ans
+}
+
+func update(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest, path string, f *file) gungnir.TrackerAnswer {
+	invalid := func(msg string) gungnir.TrackerAnswer { return refuse(ans, gungnir.TrackerErrorInvalid, msg) }
+	if req.Key == "" {
+		return invalid("update needs a key")
+	}
+	var it *item
+	for _, c := range f.items {
+		if c.key == req.Key {
+			it = c
+			break
+		}
+	}
+	if it == nil {
+		return refuse(ans, gungnir.TrackerErrorNotFound, req.Key+" is not in "+path)
+	}
+	current, reason := it.usable()
+	if reason != "" {
+		return invalid(reason)
+	}
+	known := stageNames()
+	for _, s := range []string{req.State, req.Expected} {
+		if s != "" && !contains(known, s) {
+			return unknownState(ans, s)
+		}
+	}
+	if strings.ContainsAny(req.Title, "\r\n") {
+		return invalid("the title holds a line break")
+	}
+	if req.Body != nil {
+		if msg := checkBody(*req.Body); msg != "" {
+			return invalid(msg)
+		}
+	}
+	if strings.ContainsAny(req.ID, "\r\n") || strings.Contains(req.ID, "--") {
+		return invalid("the id holds a line break or --")
+	}
+	if req.Expected != "" && req.Expected != current {
+		ans = refuse(ans, gungnir.TrackerErrorMoved, fmt.Sprintf("%s is in %s, not %s", it.key, current, req.Expected))
+		ans.Error.State = current
+		return ans
+	}
+
+	heading := f.lines[it.start]
+	if req.Title != "" {
+		heading = "### " + it.key + ": " + req.Title
+	}
+	sec := slices.Clone(f.lines[it.start+1 : it.end])
+	stage := it.stages[0] - it.start - 1
+	if req.State != "" {
+		sec[stage] = "- **Stage:** " + req.State
+	}
+	if req.Body != nil {
+		sec = setBody(sec, it, stage, *req.Body)
+	}
+	if req.Comment != "" {
+		sec = setComment(sec, lineBreaks.Replace(req.Comment), req.ID)
+	}
+	lines := slices.Concat(f.lines[:it.start], []string{heading}, sec, f.lines[it.end:])
+	out := strings.Join(lines, "\n")
+	if out == string(f.data) {
+		return ans
+	}
+	if err := writeFile(path, []byte(out)); err != nil {
+		return invalid(fmt.Sprintf("%s cannot be written: %v", path, err))
+	}
+	return ans
+}
+
+// setBody puts body into the section sec (the lines after the heading); stage is the index of its Stage line.
+func setBody(sec []string, it *item, stage int, body string) []string {
+	block := strings.Split(body, "\n")
+	open := slices.Index(sec, bodyOpen)
+	if open >= 0 {
+		if end := slices.Index(sec[open+1:], bodyClose); end >= 0 {
+			return slices.Concat(sec[:open+1], block, sec[open+1+end:])
+		}
+	}
+	skip := map[int]bool{}
+	for _, set := range [][]int{it.stages, it.report, it.addIDs} {
+		for _, i := range set {
+			skip[i-it.start-1] = true
+		}
+	}
+	last := len(sec) - 1
+	for last >= 0 && blank(sec[last]) {
+		last--
+	}
+	real := false
+	for i := 0; i <= last; i++ {
+		real = real || (!skip[i] && !blank(sec[i]))
+	}
+	full := slices.Concat([]string{bodyOpen}, block, []string{bodyClose})
+	if !real {
+		// no body line: the block follows the Stage line
+		return slices.Concat(sec[:stage+1], full, sec[stage+1:])
+	}
+	var out []string
+	placed := false
+	for i := 0; i <= last; i++ {
+		if skip[i] {
+			out = append(out, sec[i])
+		} else if !placed {
+			out = append(out, full...)
+			placed = true
+		}
+	}
+	return append(out, sec[last+1:]...)
+}
+
+// setComment replaces the Report line of the comment id, or adds the line after the last non-empty line.
+func setComment(sec []string, comment, id string) []string {
+	line := "- **Report:** " + comment
+	if id != "" {
+		mark := " " + commentIDMark + id + " -->"
+		line += mark
+		for i, l := range sec {
+			if text, ok := prefixed(l, reportPrefixes); ok && strings.HasSuffix(text, mark) {
+				sec[i] = line
+				return sec
+			}
+		}
+	}
+	last := len(sec) - 1
+	for last >= 0 && blank(sec[last]) {
+		last--
+	}
+	return slices.Concat(sec[:last+1], []string{line}, sec[last+1:])
 }

@@ -27,16 +27,17 @@ type file struct {
 
 // item is one "### B-<digits>: <title>" section.
 type item struct {
-	key    string
-	number uint64
-	title  string
-	start  int   // line of the heading
-	end    int   // line after the last line of the section
-	stages []int // lines of the Stage lines
-	words  []string
-	report []int // lines of the Report lines
-	addIDs []int // lines of the add-id lines
-	body   string
+	key      string
+	number   uint64
+	title    string
+	start    int   // line of the heading
+	end      int   // line after the last line of the section
+	stages   []int // lines of the Stage lines
+	words    []string
+	report   []int    // lines of the Report lines
+	addIDs   []int    // lines of the add-id lines
+	comments []string // text of each Report line, in file order
+	body     string
 }
 
 // parse splits data into lines and finds the items.
@@ -67,8 +68,9 @@ func parse(data []byte) *file {
 		if w, ok := prefixed(l, stagePrefixes); ok {
 			cur.stages = append(cur.stages, i)
 			cur.words = append(cur.words, stageWord(w))
-		} else if _, ok := prefixed(l, reportPrefixes); ok {
+		} else if text, ok := prefixed(l, reportPrefixes); ok {
 			cur.report = append(cur.report, i)
+			cur.comments = append(cur.comments, commentText(text))
 		} else if strings.HasPrefix(l, addIDMark) {
 			cur.addIDs = append(cur.addIDs, i)
 		}
@@ -99,6 +101,17 @@ func heading(l string) (key string, num uint64, title string, ok bool) {
 		num = ^uint64(0)
 	}
 	return "B-" + digits, num, title, true
+}
+
+// commentIDMark starts the id that ends a Report line.
+const commentIDMark = "<!-- ygg-comment-id: "
+
+// commentText drops the " <!-- ygg-comment-id: ... -->" that ends a Report line.
+func commentText(text string) string {
+	if i := strings.LastIndex(text, " "+commentIDMark); i >= 0 && strings.HasSuffix(text, " -->") {
+		return text[:i]
+	}
+	return text
 }
 
 func prefixed(l string, prefixes []string) (string, bool) {
