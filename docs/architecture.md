@@ -41,6 +41,17 @@ Bifrost holds Ouroboric's adapters between Yggdrasil and outside systems, one pr
 - The operator installs `bd` and sets up the database. The adapter does neither: it never runs `bd init`, never upgrades or migrates.
 - An item is a bd issue: key is the bd id, state is the bd status word as bd gives it. The adapter fills parent, depends_on, priority (`P0` to `P4`) and labels. `list` runs `bd list --all --limit 0`, so bd's limit of 50 never cuts it. `add` keeps its request id as the external reference `ygg-add:<id>`; a comment keeps its id in a last line `<!-- ygg-comment-id: <id> -->`. `delete` runs `bd delete --force`.
 - bd has one closed status, `closed`. A project that wants the `dropped` stage apart from `done` sets up a custom bd status and names it under `dropped` in its map, for example `dropped` (an example name, not one the adapter needs). The adapter knows no name for that status and maps no status to a stage.
+- Each stage needs a status of its own: `ygg` refuses a map that gives one status to two stages. A new bd issue is
+  `open`, so map `open` to triage, and give ready a custom status that a person promotes an issue to. Were triage and
+  ready both `open`, everything an agent adds would count as ready. An example, in which `ready`, `review` and `dropped`
+  are custom statuses and their names are only examples:
+
+  ```yaml
+  tracker:
+    type: beads
+    stages: {triage: [open], ready: [ready], active: [in_progress], review: [review], done: [closed], dropped: [dropped]}
+  ```
+
 - Written from the documentation of bd; not yet tried with any real bd, only with a fake bd in the tests. No bd version is named as tested.
 - Beads changes fast, and one of its upgrades cannot be undone: back up the database before upgrading bd.
 - The adapter runs on the operator's machine, never in a sandbox, and writes no credential to its output.

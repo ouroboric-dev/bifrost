@@ -40,19 +40,32 @@ func writeDB(dir string, db fakeDB) error {
 	return os.WriteFile(filepath.Join(dir, ".beads", "fakebd.json"), data, 0o600)
 }
 
+// beadsStages is the status the setup seeds for each stage.
+var beadsStages = map[string]string{
+	"triage": "open", "ready": "ready", "active": "in_progress",
+	"review": "review", "done": "closed", "dropped": "dropped",
+}
+
+// ygg refuses a map that gives one status to two stages: an added item would count as ready.
+func TestSetupStagesAreAMapYggAccepts(t *testing.T) {
+	m := gungnir.TrackerStages{}
+	for stage, status := range beadsStages {
+		m[gungnir.TrackerStage(stage)] = []string{status}
+	}
+	if err := m.Check(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func (s *beadsSetup) Seed(_ context.Context, req trackertest.SeedRequest) (trackertest.Seeded, error) {
 	dir, err := s.tempDir()
 	if err != nil {
 		return trackertest.Seeded{}, err
 	}
-	status := map[string]string{
-		"triage": "open", "ready": "open", "active": "in_progress",
-		"review": "review", "done": "closed", "dropped": "dropped",
-	}
 	var seeded trackertest.Seeded
-	db := fakeDB{CustomStatuses: []string{"review", "dropped"}}
+	db := fakeDB{CustomStatuses: []string{"ready", "review", "dropped"}}
 	add := func(title, body, stage string) error {
-		st, ok := status[stage]
+		st, ok := beadsStages[stage]
 		if !ok {
 			return fmt.Errorf("the stage %q has no bd status", stage)
 		}
