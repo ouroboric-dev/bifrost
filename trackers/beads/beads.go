@@ -43,7 +43,7 @@ func Handle(req gungnir.TrackerRequest) gungnir.TrackerAnswer {
 		if req.Op == gungnir.TrackerOpUpdate {
 			return update(ans, req)
 		}
-		return refuse(ans, gungnir.TrackerErrorUnsupported, string(req.Op)+" is not built yet")
+		return remove(ans, req)
 	}
 	return refuse(ans, gungnir.TrackerErrorInvalid, fmt.Sprintf("the op %s is not known", string(req.Op)))
 }
@@ -177,6 +177,17 @@ func addAnswer(ans gungnir.TrackerAnswer, is bdIssue) gungnir.TrackerAnswer {
 		return refuse(ans, gungnir.TrackerErrorUnreachable, unreadableAdd)
 	}
 	ans.Item = &item
+	return ans
+}
+
+// remove deletes the issue; --force keeps bd from asking for a confirmation.
+func remove(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest) gungnir.TrackerAnswer {
+	if req.Key == "" || strings.HasPrefix(req.Key, "-") || strings.Contains(req.Key, "\x00") {
+		return refuse(ans, gungnir.TrackerErrorInvalid, "the key is empty, starts with - or holds a NUL byte")
+	}
+	if _, fail := runBD(req.Target.Scope, "--json", "delete", req.Key, "--force"); fail != nil {
+		return refuse(ans, classify(fail, true), fail.msg)
+	}
 	return ans
 }
 
