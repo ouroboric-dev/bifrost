@@ -56,6 +56,7 @@ type wireIssue struct {
 	State       string          `json:"state"`
 	StateReason string          `json:"state_reason"`
 	HTMLURL     string          `json:"html_url"`
+	RepoURL     string          `json:"repository_url"`
 	PullRequest json.RawMessage `json:"pull_request"`
 	Labels      []struct {
 		Name string `json:"name"`
@@ -161,6 +162,48 @@ func item(is wireIssue, key string, mapped []string) (*gungnir.TrackerWireItem, 
 	return it, nil
 }
 
+// fetchIssue reads issue n of the scope. GitHub redirects a transferred issue, so the answer must be the number asked
+// for and, where it names its repository, one of the scope: the scope's own name, or the name it was renamed to.
+func fetchIssue(c *client, repoPath, scope string, n int) (wireIssue, *gungnir.TrackerError) {
+	var is wireIssue
+	fail := func(kind gungnir.TrackerErrorKind, msg string) (wireIssue, *gungnir.TrackerError) {
+		return wireIssue{}, &gungnir.TrackerError{Kind: kind, Message: msg}
+	}
+	body, bad := c.get(repoPath + "/issues/" + strconv.Itoa(n))
+	if bad != nil {
+		return wireIssue{}, bad
+	}
+	if err := json.Unmarshal(body, &is); err != nil {
+		return fail(gungnir.TrackerErrorUnreachable, "GitHub answered an issue this adapter cannot read")
+	}
+	if len(is.PullRequest) > 0 && string(is.PullRequest) != "null" {
+		return fail(gungnir.TrackerErrorNotFound, "the key names a pull request, not an issue")
+	}
+	const elsewhere = "the issue is not in the repository any more"
+	if is.Number != n {
+		return fail(gungnir.TrackerErrorNotFound, elsewhere)
+	}
+	if is.RepoURL == "" || hasRepo(is.RepoURL, scope) {
+		return is, nil
+	}
+	body, bad = c.get(repoPath)
+	if bad != nil {
+		return wireIssue{}, bad
+	}
+	var repo struct {
+		FullName string `json:"full_name"`
+	}
+	if err := json.Unmarshal(body, &repo); err != nil || repo.FullName == "" || !hasRepo(is.RepoURL, repo.FullName) {
+		return fail(gungnir.TrackerErrorNotFound, elsewhere)
+	}
+	return is, nil
+}
+
+// hasRepo says whether a repository URL ends in the repository name, owner/repo.
+func hasRepo(repoURL, name string) bool {
+	return strings.HasSuffix(strings.ToLower(repoURL), "/repos/"+strings.ToLower(name))
+}
+
 func get(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest, token string) gungnir.TrackerAnswer {
 	c, repoPath, bad := target(req, token)
 	if bad != nil {
@@ -172,17 +215,10 @@ func get(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest, token string) gu
 		ans.Error = bad
 		return ans
 	}
-	body, fail := c.get(repoPath + "/issues/" + strconv.Itoa(n))
+	is, fail := fetchIssue(c, repoPath, req.Target.Scope, n)
 	if fail != nil {
 		ans.Error = fail
 		return ans
-	}
-	var is wireIssue
-	if err := json.Unmarshal(body, &is); err != nil {
-		return refuse(ans, gungnir.TrackerErrorUnreachable, "GitHub answered an issue this adapter cannot read")
-	}
-	if len(is.PullRequest) > 0 && string(is.PullRequest) != "null" {
-		return refuse(ans, gungnir.TrackerErrorNotFound, "the key names a pull request, not an issue")
 	}
 	it, err := item(is, req.Target.Scope+"#"+strconv.Itoa(n), req.MappedStates)
 	if err != nil {

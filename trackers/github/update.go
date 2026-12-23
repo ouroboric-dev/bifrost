@@ -62,17 +62,10 @@ func update(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest, token string)
 		return ans
 	}
 	path := repoPath + "/issues/" + strconv.Itoa(n)
-	body, fail := c.get(path)
+	is, fail := fetchIssue(c, repoPath, req.Target.Scope, n)
 	if fail != nil {
 		ans.Error = fail
 		return ans
-	}
-	var is wireIssue
-	if err := json.Unmarshal(body, &is); err != nil {
-		return refuse(ans, gungnir.TrackerErrorUnreachable, "GitHub answered an issue this adapter cannot read")
-	}
-	if len(is.PullRequest) > 0 && string(is.PullRequest) != "null" {
-		return refuse(ans, gungnir.TrackerErrorNotFound, "the key names a pull request, not an issue")
 	}
 	if req.Expected != "" {
 		cur, err := stateOf(is, req.MappedStates)

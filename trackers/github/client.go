@@ -34,7 +34,10 @@ func newClient(base, token string) *client {
 	return &client{base: base, token: token, http: &http.Client{
 		Timeout: timeout,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if req.URL.Scheme != origin.Scheme || req.URL.Host != origin.Host || len(via) > maxRedirects {
+			// Go turns a redirected write into a GET on 301, 302 and 303, which would answer success for nothing
+			// written: such a redirect is not followed.
+			if req.URL.Scheme != origin.Scheme || req.URL.Host != origin.Host || len(via) > maxRedirects ||
+				req.Method != via[0].Method {
 				return http.ErrUseLastResponse
 			}
 			return nil
@@ -152,7 +155,13 @@ func (c *client) send(method, target string, payload []byte) ([]byte, []string, 
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		return body, resp.Header.Values("Link"), nil
 	}
-	return nil, nil, &gungnir.TrackerError{Kind: kindOf(resp, nil), Message: c.failure(resp.StatusCode, body)}
+	kind := kindOf(resp, nil)
+	message := c.failure(resp.StatusCode, body)
+	// GitHub's secondary limit can come as a 403 that only its message tells from a refused credential.
+	if resp.StatusCode == http.StatusForbidden && strings.Contains(strings.ToLower(message), "secondary rate limit") {
+		kind = gungnir.TrackerErrorRateLimited
+	}
+	return nil, nil, &gungnir.TrackerError{Kind: kind, Message: message}
 }
 
 // failure names the status code and at most 200 characters of GitHub's message.
@@ -179,7 +188,7 @@ func kindOf(resp *http.Response, err error) gungnir.TrackerErrorKind {
 	case s == http.StatusTooManyRequests:
 		return gungnir.TrackerErrorRateLimited
 	case s == http.StatusForbidden:
-		if resp.Header.Get("x-ratelimit-remaining") == "0" {
+		if resp.Header.Get("x-ratelimit-remaining") == "0" || resp.Header.Get("retry-after") != "" {
 			return gungnir.TrackerErrorRateLimited
 		}
 		return gungnir.TrackerErrorCredentialRefused

@@ -50,6 +50,12 @@ type repo struct {
 	comments []comment
 }
 
+type redirect struct {
+	location   string
+	status     int
+	writesOnly bool
+}
+
 // Fake is a running fake GitHub API.
 type Fake struct {
 	srv *httptest.Server
@@ -59,7 +65,9 @@ type Fake struct {
 	token       string
 	rateLimited bool
 	refuseWrite bool
-	redirects   map[string]string
+	redirects   map[string]redirect
+	secondary   bool
+	retryAfter  string
 	failPages   map[int]bool
 	nextBase    string
 	requests    []Request
@@ -68,7 +76,7 @@ type Fake struct {
 
 // New starts a fake. Close it when done.
 func New() *Fake {
-	f := &Fake{repos: map[string]repo{}, redirects: map[string]string{}, failPages: map[int]bool{}}
+	f := &Fake{repos: map[string]repo{}, redirects: map[string]redirect{}, failPages: map[int]bool{}}
 	f.srv = httptest.NewServer(http.HandlerFunc(f.serve))
 	return f
 }
@@ -176,11 +184,31 @@ func (f *Fake) SetWriteRefused(on bool) {
 	f.refuseWrite = on
 }
 
-// Redirect makes a GET of path answer 307 to location.
+// Redirect makes every request of path answer 307 to location.
 func (f *Fake) Redirect(path, location string) {
+	f.RedirectStatus(path, location, http.StatusTemporaryRedirect)
+}
+
+// RedirectStatus is Redirect with a status of the caller's choice.
+func (f *Fake) RedirectStatus(path, location string, status int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.redirects[path] = location
+	f.redirects[path] = redirect{location: location, status: status}
+}
+
+// RedirectWrites is RedirectStatus for the POST and PATCH requests of path only.
+func (f *Fake) RedirectWrites(path, location string, status int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.redirects[path] = redirect{location: location, status: status, writesOnly: true}
+}
+
+// SetSecondaryLimit makes every request answer 403 as GitHub's secondary rate limit does, with a retry-after header
+// when retryAfter is not empty.
+func (f *Fake) SetSecondaryLimit(retryAfter string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.secondary, f.retryAfter = true, retryAfter
 }
 
 // FailPage makes the issue list answer 500 for page n.
@@ -209,12 +237,22 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 	defer f.mu.Unlock()
 	raw, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	f.requests = append(f.requests, Request{Method: r.Method, Path: r.URL.Path, Header: r.Header.Clone(), Body: string(raw)})
-	if loc, ok := f.redirects[r.URL.Path]; ok {
-		http.Redirect(w, r, loc, http.StatusTemporaryRedirect)
+	if loc, ok := f.redirects[r.URL.Path]; ok && (!loc.writesOnly || r.Method != http.MethodGet) {
+		http.Redirect(w, r, loc.location, loc.status)
 		return
 	}
 	if got := r.Header.Get("Authorization"); got != "Bearer "+f.token && (f.token != "" || got != "") {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"message": "Bad credentials"})
+		return
+	}
+	if f.secondary {
+		message := "Forbidden"
+		if f.retryAfter != "" {
+			w.Header().Set("retry-after", f.retryAfter)
+		} else {
+			message = "You have exceeded a secondary rate limit. Please wait a few minutes before you try again."
+		}
+		writeJSON(w, http.StatusForbidden, map[string]any{"message": message})
 		return
 	}
 	if f.rateLimited {
@@ -277,7 +315,9 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		rp := f.repos[parts[1]+"/"+parts[2]]
 		is, ok := rp.issues[n]
 		if err == nil && ok {
-			writeJSON(w, http.StatusOK, issueJSON(is))
+			body := issueJSON(is)
+			body["repository_url"] = f.srv.URL + "/repos/" + parts[1] + "/" + parts[2]
+			writeJSON(w, http.StatusOK, body)
 			return
 		}
 		if err == nil && rp.deleted[n] {

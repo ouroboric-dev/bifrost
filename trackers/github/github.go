@@ -6,6 +6,7 @@ package github
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/url"
 	"strings"
 
@@ -101,12 +102,20 @@ func baseURL(raw string) (string, error) {
 	switch {
 	case err != nil, u.Scheme != "http" && u.Scheme != "https", u.Host == "", u.Hostname() == "":
 		return "", fmt.Errorf("target.url must be an absolute http or https URL with a host")
+	case u.Scheme == "http" && !loopback(u.Hostname()):
+		return "", fmt.Errorf("target.url must be https: plain http would send the token unencrypted")
 	case u.User != nil:
 		return "", fmt.Errorf("target.url must have no user info")
 	case u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(raw, "#"):
 		return "", fmt.Errorf("target.url must have no query and no fragment")
 	}
 	return strings.TrimSuffix(raw, "/"), nil
+}
+
+// loopback says whether a host name is this machine's.
+func loopback(host string) bool {
+	ip := net.ParseIP(host)
+	return host == "localhost" || ip != nil && ip.IsLoopback()
 }
 
 func describe(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest, token string) gungnir.TrackerAnswer {
