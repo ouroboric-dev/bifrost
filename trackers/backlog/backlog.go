@@ -86,7 +86,7 @@ func openFile(req gungnir.TrackerRequest) (path string, f *file, bad *string) {
 	case info.Size() > maxFile:
 		return fail(path + " is larger than 64 MiB")
 	}
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) //nolint:gosec // the path is the backlog.md of the requested scope, by design
 	if err != nil {
 		return fail(fmt.Sprintf("%s cannot be read: %v", path, err))
 	}

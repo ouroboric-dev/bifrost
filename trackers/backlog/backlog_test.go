@@ -15,7 +15,7 @@ import (
 func scopeWith(t *testing.T, content string) string {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "backlog.md"), []byte(content), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "backlog.md"), []byte(content), 0o600); err != nil { //nolint:gosec // test file in a temporary folder
 		t.Fatal(err)
 	}
 	return dir
@@ -138,10 +138,10 @@ func TestGetAndList(t *testing.T) {
 	})
 	t.Run("get and list write nothing", func(t *testing.T) {
 		scope := handwritten(t)
-		before, _ := os.ReadFile(filepath.Join(scope, "backlog.md"))
+		before, _ := os.ReadFile(filepath.Join(scope, "backlog.md")) //nolint:gosec // test file in a temporary folder
 		call(gungnir.TrackerOpGet, scope, "B-001")
 		call(gungnir.TrackerOpList, scope, "")
-		after, _ := os.ReadFile(filepath.Join(scope, "backlog.md"))
+		after, _ := os.ReadFile(filepath.Join(scope, "backlog.md")) //nolint:gosec // test file in a temporary folder
 		if string(before) != string(after) {
 			t.Fatal("file changed")
 		}
