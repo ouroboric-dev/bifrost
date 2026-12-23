@@ -293,8 +293,8 @@ func updateFailure(scope string, req gungnir.TrackerRequest, fail *bdFailure) gu
 	return gungnir.TrackerErrorUnreachable
 }
 
-// addComment adds the comment unless it is there already with this text and id. bd cannot edit a comment, so other
-// text under the same id is a further comment.
+// addComment adds the comment unless the last comment with this id already has this text. bd cannot edit a comment, so
+// other text under the same id is a further comment, and the last one is current. bd lists comments oldest first.
 func addComment(scope string, req gungnir.TrackerRequest) *bdFailure {
 	marker := commentMarker + req.ID + " -->"
 	out, fail := runBD(scope, "--json", "comments", "--", req.Key)
@@ -305,10 +305,14 @@ func addComment(scope string, req gungnir.TrackerRequest) *bdFailure {
 	if err := json.Unmarshal(out, &have); err != nil {
 		return &bdFailure{msg: "bd comments answered output this adapter cannot read"}
 	}
+	current := ""
 	for _, c := range have {
-		if c.Text == req.Comment+"\n"+marker {
-			return nil
+		if c.Text == marker || strings.HasSuffix(c.Text, "\n"+marker) {
+			current = c.Text
 		}
+	}
+	if current == req.Comment+"\n"+marker {
+		return nil
 	}
 	_, fail = runBD(scope, "--json", "comments", "add", "--", req.Key, req.Comment+"\n"+marker)
 	return fail

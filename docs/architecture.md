@@ -44,9 +44,9 @@ Bifrost holds Ouroboric's adapters between Yggdrasil and outside systems, one pr
 - `add` sets no labels, type, parent or dependencies, whatever the request holds. A repeated `add` with the same id
   makes no second issue. It sets the requested status only while the issue is still `open`, so it finishes an `add` that
   stopped half way and leaves an issue that was moved since.
-- A comment sent again with the same id and text is not added twice. With other text it is
-  added as a further comment, because bd 1.4.2 has no command that edits one. So on a beads issue, the comment of a run is a series, and
-  the last one with its id is current.
+- A comment sent with an id the issue already has is not added when the last comment with that id has the same text.
+  With other text it is added as a further comment, because bd 1.4.2 has no command that edits one. So on a beads issue,
+  the comment of a run is a series, and the last one with its id is current.
 - A key is the whole id of an issue. bd also takes a part of an id, so before `get`, `update` or `delete` the adapter
   reads the issue and answers `not_found` when its id is not the key.
 - Each stage needs a status of its own: `ygg` refuses a map that gives one status to two stages. A new bd issue is

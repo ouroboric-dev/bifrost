@@ -76,14 +76,15 @@ func TestPartialKeyIsNotFound(t *testing.T) {
 	}
 }
 
-// bd cannot edit a comment, so other text under the same id is a further comment, once.
+// bd cannot edit a comment, so other text under the same id is a further comment. The last comment with the id is the
+// current one: text is added unless that one already says it, also when an earlier one did.
 func TestUpdateCommentOtherText(t *testing.T) {
 	t.Setenv("PATH", fakeBD(t))
 	scope := t.TempDir()
 	seedOne(t, scope, nil)
 	req := updateReq(scope, "bd-1")
 	req.ID = "c-1"
-	for _, text := range []string{"first", "first", "second", "second", "first"} {
+	for _, text := range []string{"first", "first", "second", "second", "first", "first"} {
 		req.Comment = text
 		wantOK(t, Handle(req))
 	}
@@ -91,7 +92,8 @@ func TestUpdateCommentOtherText(t *testing.T) {
 	for _, c := range readDB(t, scope).Issues[0].Comments {
 		got = append(got, c.Text)
 	}
-	want := []string{"first\n<!-- ygg-comment-id: c-1 -->", "second\n<!-- ygg-comment-id: c-1 -->"}
+	const marker = "\n<!-- ygg-comment-id: c-1 -->"
+	want := []string{"first" + marker, "second" + marker, "first" + marker}
 	if !slices.Equal(got, want) {
 		t.Errorf("comments %q, want %q", got, want)
 	}
