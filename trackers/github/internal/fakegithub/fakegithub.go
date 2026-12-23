@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -18,8 +19,22 @@ type Request struct {
 	Header http.Header
 }
 
+// Issue is an issue or, with PullRequest set, a pull request of a fake repository.
+type Issue struct {
+	Number      int
+	NodeID      string
+	Title       string
+	Body        *string // nil is JSON null
+	State       string  // open or closed
+	StateReason string  // left out when empty
+	Labels      []string
+	HTMLURL     string
+	PullRequest bool
+}
+
 type repo struct {
 	private *bool
+	issues  map[int]Issue
 }
 
 // Fake is a running fake GitHub API.
@@ -51,7 +66,14 @@ func (f *Fake) URL() string { return f.srv.URL }
 func (f *Fake) AddRepo(owner, name string, private *bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.repos[owner+"/"+name] = repo{private: private}
+	f.repos[owner+"/"+name] = repo{private: private, issues: map[int]Issue{}}
+}
+
+// AddIssue adds an issue to a repository added with AddRepo.
+func (f *Fake) AddIssue(owner, name string, is Issue) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.repos[owner+"/"+name].issues[is.Number] = is
 }
 
 // SetToken sets the token the fake accepts; a request without the matching bearer is refused with 401. With no token set, a request with no credential is accepted.
@@ -116,7 +138,33 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, body)
 		return
 	}
+	if r.Method == http.MethodGet && len(parts) == 5 && parts[0] == "repos" && parts[3] == "issues" {
+		n, err := strconv.Atoi(parts[4])
+		is, ok := f.repos[parts[1]+"/"+parts[2]].issues[n]
+		if err == nil && ok {
+			writeJSON(w, http.StatusOK, issueJSON(is))
+			return
+		}
+	}
 	writeJSON(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
+}
+
+func issueJSON(is Issue) map[string]any {
+	labels := []map[string]any{}
+	for _, l := range is.Labels {
+		labels = append(labels, map[string]any{"name": l})
+	}
+	m := map[string]any{
+		"number": is.Number, "node_id": is.NodeID, "title": is.Title, "body": is.Body,
+		"state": is.State, "labels": labels, "html_url": is.HTMLURL,
+	}
+	if is.StateReason != "" {
+		m["state_reason"] = is.StateReason
+	}
+	if is.PullRequest {
+		m["pull_request"] = map[string]any{"url": is.HTMLURL}
+	}
+	return m
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

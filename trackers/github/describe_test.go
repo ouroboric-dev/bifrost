@@ -130,7 +130,7 @@ func TestBaseURL(t *testing.T) {
 }
 
 func TestOtherOpsUnsupported(t *testing.T) {
-	ans := Handle(gungnir.TrackerRequest{Version: 1, Op: gungnir.TrackerOpList, Target: &gungnir.TrackerTarget{Scope: "acme/shop"}}, "")
+	ans := Handle(gungnir.TrackerRequest{Version: 1, Op: gungnir.TrackerOpList, MappedStates: []string{"open"}, Target: &gungnir.TrackerTarget{Scope: "acme/shop"}}, "")
 	if kindOfAnswer(ans) != gungnir.TrackerErrorUnsupported || ans.Version != 1 || ans.Op != gungnir.TrackerOpList {
 		t.Errorf("got %+v", ans)
 	}
