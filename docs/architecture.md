@@ -73,7 +73,7 @@ Bifrost holds Ouroboric's adapters between Yggdrasil and outside systems, one pr
 - It speaks Gungnir's tracker adapter protocol version 1. It is built from `trackers/github/cmd/bifrost-github`, and a project names it as `tracker.type: github`.
 - Scope (`target.scope`) is the repository as `owner/repo`, for example `acme/shop`. The `url` is the API base, for example `https://api.github.com`, which is the default when none is given.
 - A state is a label named in `mapped_states`, or `open`, `closed:completed` or `closed:not_planned`. GitHub has one label for every letter case of a name, so a label `YGG:Ready` is the state `ygg:ready`, and `add` refuses it as a plain label. A label not in `mapped_states` is never a state. An open issue with two state labels is invalid, and `list` leaves it out. Every request but describe needs `mapped_states` (B-575).
-- A repeated `add` with the same id opens nothing. GitHub's list of issues leaves out for a moment an issue that was just opened, so before it opens one, `add` also asks by number for what follows the newest listed issue or pull request, until three numbers in a row have nothing. If the item was to start closed and the issue it finds is still `open`, the adapter closes it, so that an `add` whose close failed is finished by its retry.
+- A repeated `add` with the same id opens nothing. GitHub's list of issues leaves out for a moment an issue that was just opened, so before it opens one, `add` also asks by number for what follows the newest listed issue or pull request, until three numbers in a row were never given. A deleted issue counts as given. If the item was to start closed and the issue it finds is still `open`, the adapter closes it, so that an `add` whose close failed is finished by its retry.
 - A redirect is followed on the same host only, and never when it would change the method: a write answered 301, 302 or 303 is an error. An issue that was transferred elsewhere is not found.
 - `url` must be `https`, except for a loopback host.
 - A 403 with `retry-after`, or one that names the secondary rate limit, is `rate_limited`.
@@ -81,7 +81,7 @@ Bifrost holds Ouroboric's adapters between Yggdrasil and outside systems, one pr
 - `delete` needs a token with admin rights; without them it answers `unsupported`. Deleting cannot be undone.
 - The token comes only from `YGG_TRACKER_TOKEN`, and goes only to the host of the API base.
 - The adapter runs on the operator's machine, never in a sandbox.
-- The tests use a fake GitHub API. A trial against real GitHub on 2026-12-24 found two faults, the late list and the letter case of a label; the fake now does both, and the trial has not been run again since. GitHub Enterprise is not tested.
+- The tests use a fake GitHub API. Two trials against real GitHub on 2026-12-24 found the late list, the letter case of a label and the numbers of deleted issues; the fake now does all three, and the trial has not passed as a whole yet. GitHub Enterprise is not tested.
 
 ## Source
 

@@ -5,6 +5,7 @@ package github
 import (
 	"encoding/json"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -146,6 +147,25 @@ func TestAdd(t *testing.T) {
 		ans := doAdd(f.URL(), nil)
 		if ans.Error != nil || ans.Item.Key != "acme/shop#9" || len(posts(f)) != 0 {
 			t.Fatalf("got %+v, %d posts", ans, len(posts(f)))
+		}
+	})
+
+	// The second trial of 2026-12-24: the issues of the first one, deleted since, lay between the list and the issue.
+	t.Run("the same add again looks past deleted issues", func(t *testing.T) {
+		f := addFake(t)
+		f.SetAdmin("acme", "shop", true)
+		f.AddIssue("acme", "shop", fakegithub.Issue{Number: 1, Title: "old", State: "open"})
+		for n := 2; n <= 8; n++ {
+			f.AddIssue("acme", "shop", fakegithub.Issue{Number: n, NodeID: "n" + strconv.Itoa(n), Title: "x", State: "open"})
+			if ans := doDelete(f.URL(), "acme/shop#"+strconv.Itoa(n)); ans.Error != nil {
+				t.Fatalf("delete: %+v", ans.Error)
+			}
+		}
+		first := doAdd(f.URL(), nil)
+		f.SetListLag(1)
+		again := doAdd(f.URL(), nil)
+		if first.Error != nil || first.Item.Key != "acme/shop#9" || again.Error != nil || !reflect.DeepEqual(again.Item, first.Item) {
+			t.Fatalf("got %+v, want %+v", again, first)
 		}
 	})
 

@@ -470,6 +470,9 @@ func (f *Fake) create(w http.ResponseWriter, parts []string, raw []byte) {
 	for k := range rp.issues {
 		n = max(n, k+1)
 	}
+	for k := range rp.deleted { // GitHub gives no number twice
+		n = max(n, k+1)
+	}
 	is := Issue{
 		Number: n, NodeID: "NODE_" + strconv.Itoa(n), Title: in.Title, Body: in.Body, State: "open", Labels: rp.spelled(in.Labels),
 		HTMLURL: f.srv.URL + "/" + parts[1] + "/" + parts[2] + "/issues/" + strconv.Itoa(n),

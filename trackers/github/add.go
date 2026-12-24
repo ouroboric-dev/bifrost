@@ -5,6 +5,7 @@ package github
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"slices"
 	"strconv"
 
@@ -121,7 +122,7 @@ func repeated(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest, c *client, 
 }
 
 const (
-	maxGap   = 3   // numbers in a row with nothing behind them, after which addedSince stops
+	maxGap   = 3   // numbers in a row that GitHub never gave, after which addedSince stops
 	maxSince = 100 // the most numbers addedSince asks for
 )
 
@@ -132,6 +133,10 @@ func addedSince(c *client, repoPath, scope, marker string, newest int) (*wireIss
 	gap := 0
 	for n := newest + 1; gap < maxGap && n <= newest+maxSince; n++ {
 		body, fail := c.get(repoPath + "/issues/" + strconv.Itoa(n))
+		if c.status == http.StatusGone { // deleted since: the number was given, so a later one may be too
+			gap = 0
+			continue
+		}
 		if fail != nil && fail.Kind == gungnir.TrackerErrorNotFound {
 			gap++
 			continue
