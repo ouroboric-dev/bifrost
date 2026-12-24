@@ -81,7 +81,7 @@ Bifrost holds Ouroboric's adapters between Yggdrasil and outside systems, one pr
 - `delete` needs a token with admin rights; without them it answers `unsupported`. Deleting cannot be undone.
 - The token comes only from `YGG_TRACKER_TOKEN`, and goes only to the host of the API base.
 - The adapter runs on the operator's machine, never in a sandbox.
-- The tests use a fake GitHub API. Two trials against real GitHub on 2026-12-24 found the late list, the letter case of a label and the numbers of deleted issues; the fake now does all three, and the trial has not passed as a whole yet. GitHub Enterprise is not tested.
+- The tests use a fake GitHub API. Trials against real GitHub on 2026-12-24 found the late list, the letter case of a label and the numbers of deleted issues; the fake now does all three, and the third trial passed every check. A read-only token was not tried. GitHub Enterprise is not tested.
 
 ## Source
 
