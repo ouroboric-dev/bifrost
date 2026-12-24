@@ -64,17 +64,32 @@ type wireIssue struct {
 }
 
 // isStateLabel says whether a label name is a state label.
-func isStateLabel(name string, mapped []string) bool {
-	switch name {
-	case "open", "closed:completed", "closed:not_planned":
-		return false
-	}
-	for _, m := range mapped {
-		if m == name {
-			return true
+func isStateLabel(name string, mapped []string) bool { return stateLabel(name, mapped) != "" }
+
+// stateLabel returns the mapped word that a label stands for, or "". GitHub has one label for every letter case of a
+// name and keeps its first spelling, so the case does not count; the word is spelled as mapped spells it.
+func stateLabel(name string, mapped []string) string {
+	for _, w := range []string{"open", "closed:completed", "closed:not_planned"} {
+		if strings.EqualFold(name, w) {
+			return ""
 		}
 	}
-	return false
+	for _, m := range mapped {
+		if strings.EqualFold(m, name) {
+			return m
+		}
+	}
+	return ""
+}
+
+// hasLabel says whether names holds the label name, in any letter case.
+func hasLabel(names []string, name string) bool {
+	return slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(n, name) })
+}
+
+// isPull says whether the issue is a pull request, which GitHub numbers and lists with the issues.
+func (is wireIssue) isPull() bool {
+	return len(is.PullRequest) > 0 && string(is.PullRequest) != "null"
 }
 
 // stateOf returns the state of an issue; two or more state labels on an open issue are an error.
@@ -87,8 +102,8 @@ func stateOf(is wireIssue, mapped []string) (string, error) {
 	}
 	var found []string
 	for _, l := range is.Labels {
-		if isStateLabel(l.Name, mapped) {
-			found = append(found, l.Name)
+		if word := stateLabel(l.Name, mapped); word != "" {
+			found = append(found, word)
 		}
 	}
 	switch len(found) {
@@ -176,7 +191,7 @@ func fetchIssue(c *client, repoPath, scope string, n int) (wireIssue, *gungnir.T
 	if err := json.Unmarshal(body, &is); err != nil {
 		return fail(gungnir.TrackerErrorUnreachable, "GitHub answered an issue this adapter cannot read")
 	}
-	if len(is.PullRequest) > 0 && string(is.PullRequest) != "null" {
+	if is.isPull() {
 		return fail(gungnir.TrackerErrorNotFound, "the key names a pull request, not an issue")
 	}
 	const elsewhere = "the issue is not in the repository any more"
@@ -246,7 +261,7 @@ func list(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest, token string) g
 			return refuse(ans, gungnir.TrackerErrorUnreachable, "GitHub answered issues this adapter cannot read")
 		}
 		for _, is := range issues {
-			if len(is.PullRequest) > 0 && string(is.PullRequest) != "null" {
+			if is.isPull() {
 				continue
 			}
 			it, err := item(is, req.Target.Scope+"#"+strconv.Itoa(is.Number), req.MappedStates)

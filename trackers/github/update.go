@@ -22,13 +22,13 @@ func stateWords(mapped []string) []string {
 	return words
 }
 
-// sameSet says whether two label lists hold the same names.
+// sameSet says whether two label lists hold the same names, in any letter case.
 func sameSet(a, b []string) bool {
 	if len(a) != len(b) {
 		return false
 	}
 	for _, x := range a {
-		if !slices.Contains(b, x) {
+		if !hasLabel(b, x) {
 			return false
 		}
 	}
