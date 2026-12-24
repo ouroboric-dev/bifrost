@@ -27,6 +27,8 @@ type client struct {
 	base  string
 	token string
 	http  *http.Client
+	// status is the code of the last answer, 0 when there was none.
+	status int
 }
 
 func newClient(base, token string) *client {
@@ -142,12 +144,14 @@ func (c *client) send(method, target string, payload []byte) ([]byte, []string, 
 	if c.token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.token)
 	}
+	c.status = 0
 	resp, err := c.http.Do(req)
 	if err != nil {
 		// err names the URL, never a header, but its text is not needed.
 		return nil, nil, &gungnir.TrackerError{Kind: kindOf(nil, err), Message: "GitHub could not be reached"}
 	}
 	defer func() { _ = resp.Body.Close() }()
+	c.status = resp.StatusCode
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
 	if err != nil || len(body) > maxResponse {
 		return nil, nil, &gungnir.TrackerError{Kind: gungnir.TrackerErrorUnreachable, Message: "GitHub's answer could not be read"}
