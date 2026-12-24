@@ -4,6 +4,7 @@ package github
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -114,5 +115,52 @@ func TestStripMarker(t *testing.T) {
 		if got := stripMarker(in); got != want {
 			t.Errorf("%q: got %q, want %q", in, got, want)
 		}
+	}
+}
+
+// GitHub has one label for every letter case of a name, spelled as it was first: a state label that a person made as
+// YGG:Ready is the state ygg:ready (the trial of 2026-12-24).
+func TestAStateLabelInOtherLettersIsTheState(t *testing.T) {
+	labelled := func(labels ...string) *fakegithub.Fake {
+		return updateFake(t, fakegithub.Issue{NodeID: "n5", Title: "T", State: "open", Labels: labels})
+	}
+	mapped := []string{"open", "ygg:ready", "ygg:active"}
+	state := func(f *fakegithub.Fake) gungnir.TrackerWireItem {
+		t.Helper()
+		ans := doGet(f.URL(), "acme/shop", "acme/shop#5", mapped)
+		if ans.Error != nil {
+			t.Fatalf("got %+v", ans.Error)
+		}
+		return *ans.Item
+	}
+	move := func(f *fakegithub.Fake, to, expected string) *gungnir.TrackerError {
+		return updateWith(f, func(r *gungnir.TrackerRequest) {
+			r.Key, r.State, r.Expected, r.MappedStates = "acme/shop#5", to, expected, mapped
+		}).Error
+	}
+
+	f := labelled("bug", "YGG:Ready")
+	if got := state(f); got.State != "ygg:ready" || !slices.Equal(got.Labels, []string{"bug"}) {
+		t.Errorf("get: %+v", got)
+	}
+	if ans := doList(f.URL(), []string{"ygg:ready"}, mapped); len(ans.Items) != 1 {
+		t.Errorf("list: %+v", ans)
+	}
+	if err := move(f, "ygg:ready", ""); err != nil || patches(f) != 0 {
+		t.Errorf("to the state it has: %v, %d patches", err, patches(f))
+	}
+	if err := move(f, "ygg:active", "ygg:ready"); err != nil || state(f).State != "ygg:active" {
+		t.Errorf("to another state: %v, %+v", err, state(f))
+	}
+	if err := move(f, "ygg:ready", ""); err != nil || state(f).State != "ygg:ready" || !slices.Equal(state(f).Labels, []string{"bug"}) {
+		t.Errorf("back to the label in other letters: %v, %+v", err, state(f))
+	}
+	if err := move(f, "open", ""); err != nil || state(f).State != "open" {
+		t.Errorf("to open: %v, %+v", err, state(f))
+	}
+
+	// A label that only looks like a word of GitHub's own state is no state.
+	if got := state(labelled("Open")); got.State != "open" || !slices.Equal(got.Labels, []string{"Open"}) {
+		t.Errorf("a label Open: %+v", got)
 	}
 }

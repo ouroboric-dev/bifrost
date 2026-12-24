@@ -111,6 +111,53 @@ func TestAdd(t *testing.T) {
 		}
 	})
 
+	// GitHub's list of issues leaves out for a moment an issue that was just opened (the trial of 2026-12-24).
+	t.Run("the same add again finds the issue the list does not hold yet", func(t *testing.T) {
+		for name, others := range map[string]func(*fakegithub.Fake){
+			"alone": func(f *fakegithub.Fake) { f.SetListLag(1) },
+			"before newer pull requests": func(f *fakegithub.Fake) {
+				for n := 2; n <= 6; n++ {
+					f.AddIssue("acme", "shop", fakegithub.Issue{Number: n, Title: "pr", State: "open", PullRequest: true})
+				}
+				f.SetListLag(6)
+			},
+		} {
+			f := addFake(t)
+			first := doAdd(f.URL(), nil)
+			others(f)
+			again := doAdd(f.URL(), nil)
+			if first.Error != nil || again.Error != nil || !reflect.DeepEqual(again.Item, first.Item) || len(posts(f)) != 1 {
+				t.Errorf("%s: got %+v and %d posts, want %+v", name, again, len(posts(f)), first)
+			}
+		}
+	})
+
+	t.Run("the same add again looks past pull requests and gaps the list does not hold yet", func(t *testing.T) {
+		f := addFake(t)
+		f.AddIssue("acme", "shop", fakegithub.Issue{Number: 1, Title: "old", State: "open"})
+		for n := 2; n <= 6; n++ {
+			f.AddIssue("acme", "shop", fakegithub.Issue{Number: n, Title: "pr", State: "open", PullRequest: true})
+		}
+		// 7 and 8 are gone.
+		f.AddIssue("acme", "shop", fakegithub.Issue{
+			Number: 9, NodeID: "n9", Title: "A title", State: "open", Body: str("x\n\n<!-- ygg-add-id=6131 -->"),
+		})
+		f.SetListLag(6)
+		ans := doAdd(f.URL(), nil)
+		if ans.Error != nil || ans.Item.Key != "acme/shop#9" || len(posts(f)) != 0 {
+			t.Fatalf("got %+v, %d posts", ans, len(posts(f)))
+		}
+	})
+
+	t.Run("a new add asks for few numbers past the newest", func(t *testing.T) {
+		f := addFake(t)
+		f.AddIssue("acme", "shop", fakegithub.Issue{Number: 41, Title: "old", State: "open"})
+		ans := doAdd(f.URL(), nil)
+		if ans.Error != nil || ans.Item.Key != "acme/shop#42" || len(f.Requests()) > 5 {
+			t.Fatalf("got %+v, %d requests", ans, len(f.Requests()))
+		}
+	})
+
 	t.Run("the same add again finds a closed issue and skips a pull request", func(t *testing.T) {
 		f := addFake(t)
 		f.AddIssue("acme", "shop", fakegithub.Issue{
@@ -193,6 +240,7 @@ func TestAdd(t *testing.T) {
 		kind gungnir.TrackerErrorKind
 	}{
 		{"state word as label", func(r *gungnir.TrackerRequest) { r.Labels = []string{"bug", "ygg:ready"} }, gungnir.TrackerErrorInvalid},
+		{"state word as label in other letters", func(r *gungnir.TrackerRequest) { r.Labels = []string{"YGG:Ready"} }, gungnir.TrackerErrorInvalid},
 		{"open as label", func(r *gungnir.TrackerRequest) { r.Labels = []string{"open"} }, gungnir.TrackerErrorInvalid},
 		{"parent", func(r *gungnir.TrackerRequest) { r.Parent = "acme/shop#1" }, gungnir.TrackerErrorUnsupported},
 		{"depends_on", func(r *gungnir.TrackerRequest) { r.DependsOn = []string{"acme/shop#1"} }, gungnir.TrackerErrorUnsupported},

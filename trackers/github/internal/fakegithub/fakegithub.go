@@ -6,9 +6,11 @@ package fakegithub
 import (
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -48,6 +50,7 @@ type repo struct {
 	issues   map[int]Issue
 	deleted  map[int]bool
 	comments []comment
+	labels   map[string]string // the first spelling of each label, by its lower case
 }
 
 type redirect struct {
@@ -72,6 +75,7 @@ type Fake struct {
 	nextBase    string
 	requests    []Request
 	commentSeq  int
+	listLag     int
 }
 
 // New starts a fake. Close it when done.
@@ -91,7 +95,7 @@ func (f *Fake) URL() string { return f.srv.URL }
 func (f *Fake) AddRepo(owner, name string, private *bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.repos[owner+"/"+name] = repo{private: private, issues: map[int]Issue{}, deleted: map[int]bool{}}
+	f.repos[owner+"/"+name] = repo{private: private, issues: map[int]Issue{}, deleted: map[int]bool{}, labels: map[string]string{}}
 }
 
 // SetAdmin sets whether the token has admin rights on a repository; a new repository says false.
@@ -101,6 +105,30 @@ func (f *Fake) SetAdmin(owner, name string, on bool) {
 	rp := f.repos[owner+"/"+name]
 	rp.admin = on
 	f.repos[owner+"/"+name] = rp
+}
+
+// SetListLag leaves the n newest issues and pull requests out of the list of issues, as GitHub does for a moment after
+// one is opened. Each is still answered by its number.
+func (f *Fake) SetListLag(n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.listLag = n
+}
+
+// spelled is names as the repository keeps them: GitHub has one label for every letter case of a name, spelled as it
+// was first, and an issue holds it once.
+func (rp repo) spelled(names []string) []string {
+	var out []string
+	for _, name := range names {
+		low := strings.ToLower(name)
+		if rp.labels[low] == "" {
+			rp.labels[low] = name
+		}
+		if !slices.Contains(out, rp.labels[low]) {
+			out = append(out, rp.labels[low])
+		}
+	}
+	return out
 }
 
 // Label puts a label on an issue; key is owner/name#number. An unknown issue is left as it is.
@@ -116,7 +144,7 @@ func (f *Fake) Label(key, word string) {
 	if !ok {
 		return
 	}
-	is.Labels = append(is.Labels, word)
+	is.Labels = f.repos[path].spelled(append(is.Labels, word))
 	f.repos[path].issues[n] = is
 }
 
@@ -132,6 +160,7 @@ func (f *Fake) Issue(owner, name string, number int) (Issue, bool) {
 func (f *Fake) AddIssue(owner, name string, is Issue) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	is.Labels = f.repos[owner+"/"+name].spelled(is.Labels)
 	f.repos[owner+"/"+name].issues[is.Number] = is
 }
 
@@ -442,7 +471,7 @@ func (f *Fake) create(w http.ResponseWriter, parts []string, raw []byte) {
 		n = max(n, k+1)
 	}
 	is := Issue{
-		Number: n, NodeID: "NODE_" + strconv.Itoa(n), Title: in.Title, Body: in.Body, State: "open", Labels: in.Labels,
+		Number: n, NodeID: "NODE_" + strconv.Itoa(n), Title: in.Title, Body: in.Body, State: "open", Labels: rp.spelled(in.Labels),
 		HTMLURL: f.srv.URL + "/" + parts[1] + "/" + parts[2] + "/issues/" + strconv.Itoa(n),
 	}
 	rp.issues[n] = is
@@ -498,7 +527,7 @@ func (f *Fake) patch(w http.ResponseWriter, parts []string, raw []byte) {
 		is.Body = in.Body
 	}
 	if in.Labels != nil {
-		is.Labels = *in.Labels
+		is.Labels = rp.spelled(*in.Labels)
 	}
 	if in.State != nil && *in.State != is.State {
 		is.State = *in.State
@@ -534,8 +563,13 @@ func (f *Fake) list(w http.ResponseWriter, r *http.Request, rp repo) {
 		return
 	}
 	state := q.Get("state")
+	newest := slices.Sorted(maps.Keys(rp.issues))
+	listed := newest[:max(len(newest)-f.listLag, 0)]
 	var all []Issue
-	for _, is := range rp.issues {
+	for n, is := range rp.issues {
+		if !slices.Contains(listed, n) {
+			continue
+		}
 		if state == "" || state == "open" || state == "closed" {
 			want := state
 			if want == "" {
