@@ -103,7 +103,8 @@ func runBD(scope string, args ...string) ([]byte, *bdFailure) {
 }
 
 // failureText is what bd said about a failure: its standard error, or else the error of the JSON object that some
-// failures print on standard output alone.
+// failures print on standard output alone. A failure that says nothing still needs a text: the protocol refuses an
+// empty message, and ygg would then lose the error.
 func failureText(stderr string, stdout []byte) string {
 	if strings.TrimSpace(stderr) != "" {
 		return stderr
@@ -111,8 +112,8 @@ func failureText(stderr string, stdout []byte) string {
 	var said struct {
 		Error string `json:"error"`
 	}
-	if json.Unmarshal(stdout, &said) != nil {
-		return ""
+	if json.Unmarshal(stdout, &said) != nil || strings.TrimSpace(said.Error) == "" {
+		return "bd failed and said nothing"
 	}
 	return said.Error
 }

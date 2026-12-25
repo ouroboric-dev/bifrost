@@ -254,7 +254,7 @@ func list(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest, token string) g
 		ans.Error = fail
 		return ans
 	}
-	items := []gungnir.TrackerWireItem{}
+	items, leftOut := []gungnir.TrackerWireItem{}, 0
 	for _, body := range pages {
 		var issues []wireIssue
 		if err := json.Unmarshal(body, &issues); err != nil {
@@ -266,7 +266,7 @@ func list(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest, token string) g
 			}
 			it, err := item(is, req.Target.Scope+"#"+strconv.Itoa(is.Number), req.MappedStates)
 			if err != nil {
-				ans.LeftOut++
+				leftOut++
 				continue
 			}
 			if slices.Contains(req.States, it.State) {
@@ -274,6 +274,6 @@ func list(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest, token string) g
 			}
 		}
 	}
-	ans.Items = items
+	ans.Items, ans.LeftOut = items, leftOut // an error answer holds no left_out
 	return ans
 }
