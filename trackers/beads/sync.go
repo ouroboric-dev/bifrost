@@ -24,6 +24,8 @@ func syncTotal() time.Duration {
 const (
 	nothing = "; nothing was written"
 	unsent  = "; the change is safe on this machine; the next operation tries again, and bifrost-beads sync sends it now"
+	// earlierUnsent is said by a request that wrote nothing of its own.
+	earlierUnsent = "; an earlier change is safe on this machine and was not sent yet; the next operation tries again"
 )
 
 // changing runs do, which writes, with the syncs around it where the entry syncs.
@@ -55,8 +57,16 @@ func (r *runner) change(ans gungnir.TrackerAnswer, do func() gungnir.TrackerAnsw
 	ans = do()
 	// The mark, and not what do did: it sends an older change too, also when this one was refused.
 	if st.marked() {
-		if why := r.push(); why != "" {
+		why := "a container could not be removed and may write still, so nothing was sent"
+		if !r.stuck {
+			why = r.push()
+		}
+		switch {
+		case why == "":
+		case r.wrote:
 			ans.NotSent = why + unsent
+		default:
+			ans.NotSent = why + earlierUnsent
 		}
 	}
 	return ans
@@ -71,11 +81,14 @@ func (r *runner) pull() *bdFailure {
 		ctx, cancel := context.WithDeadline(context.Background(), r.checksDeadline())
 		defer cancel()
 		if err := checkAgent(ctx, r.s); err != nil {
-			return &bdFailure{msg: err.Error()}
+			return &bdFailure{msg: err.Error() + nothing}
 		}
 	}
 	if fail := r.checkRemote(); fail != nil {
-		return fail
+		return &bdFailure{msg: fail.msg + nothing}
+	}
+	if why := r.checkCache(); why != "" {
+		return &bdFailure{msg: why + nothing}
 	}
 	res := r.exec(r.deadline(limits.pull), syncing, []string{"dolt", "pull"})
 	why, said := outcome("pull", res)
@@ -94,6 +107,10 @@ func (r *runner) pull() *bdFailure {
 
 // push sends what is marked and returns why it did not, or "".
 func (r *runner) push() string {
+	// Again: the work ran since the pull.
+	if why := r.checkCache(); why != "" {
+		return why
+	}
 	if err := r.state.sending(); err != nil {
 		return oneLine("the push did not start: " + err.Error())
 	}
@@ -179,14 +196,16 @@ func outcome(step string, res bdRun) (why, said string) {
 var (
 	doubleQuoted = regexp.MustCompile(`"[^"]*"`)
 	singleQuoted = regexp.MustCompile(`(^|[\s(:=])('[^']*')`)
+	keyName      = regexp.MustCompile(`(?i)^[("']?(id_[a-z0-9_-]+|[^ ]*\.(pem|key|ppk))[)"':;,.]*$`)
 )
 
-// scrub takes out of bd's text what may name a key file, since an SSH client may name one in its error, and makes
-// every control character a space. [path] stands for each word that holds / or starts with ~, for each quoted text
-// that holds /, and for the quoted text after the word key.
+// scrub takes out of bd's text what may name a key file or hold a password, since an SSH client may name one in its
+// error, and makes every control and format character a space. [path] stands for each word that holds / or @, starts
+// with ~ or looks like the name of a key file, for the word after "load key", and for each quoted text that holds / or
+// follows the word key.
 func scrub(text string) string {
 	text = strings.Map(func(c rune) rune {
-		if isControl(c) {
+		if isControl(c) || unicode.Is(unicode.Cf, c) {
 			return ' '
 		}
 		return c
@@ -196,7 +215,7 @@ func scrub(text string) string {
 		done := 0
 		for _, m := range re.FindAllStringSubmatchIndex(text, -1) {
 			from, to := m[len(m)-2], m[len(m)-1] // the quoted text, with its quotes
-			before := strings.TrimRightFunc(text[done:from], unicode.IsSpace)
+			before := strings.TrimRight(strings.TrimRightFunc(text[done:from], unicode.IsSpace), ":=")
 			if strings.Contains(text[from:to], "/") || strings.HasSuffix(strings.ToLower(before), "key") {
 				out.WriteString(text[done:from] + "[path]")
 				done = to
@@ -206,7 +225,8 @@ func scrub(text string) string {
 	}
 	words := strings.Split(text, " ")
 	for i, w := range words {
-		if strings.Contains(w, "/") || strings.HasPrefix(w, "~") {
+		afterLoadKey := i >= 2 && strings.EqualFold(words[i-2], "load") && strings.EqualFold(words[i-1], "key")
+		if strings.ContainsAny(w, "/@") || strings.HasPrefix(w, "~") || keyName.MatchString(w) || (afterLoadKey && w != "[path]:") {
 			words[i] = "[path]"
 		}
 	}

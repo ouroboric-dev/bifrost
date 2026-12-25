@@ -322,7 +322,7 @@ func TestAChangeNeedsAPull(t *testing.T) {
 			} else {
 				tell(t, w.dir, "keys", tc.keys)
 			}
-			refused(t, tc.msg)
+			refused(t, tc.msg+nothing)
 		})
 	}
 
@@ -355,7 +355,7 @@ func TestTheRemoteIsTheOneNamed(t *testing.T) {
 			w.db(t, func(db *fakeDB) { db.Remotes = remotes })
 			forget(t, w.dir)
 			ans := w.ask(t, moveReq("", "closed"))
-			wantRefusal(t, ans, gungnir.TrackerErrorUnreachable, notNamed)
+			wantRefusal(t, ans, gungnir.TrackerErrorUnreachable, notNamed+nothing)
 			wantSteps(t, w.steps(t), "plain: --json dolt remote list")
 			if db := readDB(t, w.scope); db.Issues[0].Status != "open" {
 				t.Errorf("the database changed: %+v", db.Issues)
@@ -379,7 +379,7 @@ func TestAChangeThatIsNotSent(t *testing.T) {
 	}
 	// Sent again: no second item, and the first is still unsent.
 	again := w.ask(t, addTwo())
-	if again.Error != nil || again.Item == nil || again.Item.Key != first.Item.Key || again.NotSent != unsent {
+	if again.Error != nil || again.Item == nil || again.Item.Key != first.Item.Key || again.NotSent != "the push failed: the remote hung up"+earlierUnsent {
 		t.Fatalf("add again: %+v, not sent %q", again.Error, again.NotSent)
 	}
 	// The next change sends it, also when it is refused itself.
@@ -461,11 +461,12 @@ func TestASyncEndsInTime(t *testing.T) {
 		w := newSyncWorld(t)
 		short()
 		tell(t, w.dir, "wait-rm", long)
-		w.db(t, func(db *fakeDB) { db.Waits, db.Push.Wait = map[string]string{"update": long}, long })
-		// Two containers are late, and one share of time removes them both.
+		// An unsent change and a read that is late: its container is left, so no push follows.
+		tell(t, w.stateDir(t), "not-sent", "")
+		w.db(t, func(db *fakeDB) { db.Waits = map[string]string{"show": long} })
 		ans := ask(t, w, moveReq("", "closed"))
 		if ans.Error == nil || !strings.Contains(ans.Error.Message, "; the container bifrost-beads-bd-") ||
-			!strings.Contains(ans.NotSent, "the container bifrost-beads-bd-") {
+			!strings.HasPrefix(ans.NotSent, "a container could not be removed") {
 			t.Errorf("%+v, not sent %q", ans.Error, ans.NotSent)
 		}
 		var removals int
@@ -474,7 +475,7 @@ func TestASyncEndsInTime(t *testing.T) {
 				removals++
 			}
 		}
-		if removals != 2 {
+		if removals != 1 {
 			t.Errorf("%d removals were started", removals)
 		}
 	})
@@ -482,7 +483,7 @@ func TestASyncEndsInTime(t *testing.T) {
 		w := newSyncWorld(t)
 		short()
 		tell(t, w.dir, "wait-ssh-add", "20")
-		wantRefusal(t, ask(t, w, addTwo()), gungnir.TrackerErrorUnreachable, "the SSH agent is not running")
+		wantRefusal(t, ask(t, w, addTwo()), gungnir.TrackerErrorUnreachable, "the SSH agent is not running"+nothing)
 	})
 	t.Run("all together", func(t *testing.T) {
 		w := newSyncWorld(t)
@@ -576,5 +577,55 @@ func TestNoKeyPathInAnAnswer(t *testing.T) {
 	ans := w.ask(t, moveReq("", "open"))
 	if ans.Error == nil || len(ans.Error.Message) > len("the pull failed: ; nothing was written")+500 {
 		t.Errorf("got %+v", ans.Error)
+	}
+}
+
+// ran waits until a container whose bd got this word was started.
+func (w *syncWorld) ran(t *testing.T, word string) bool {
+	t.Helper()
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		data, _ := os.ReadFile(filepath.Join(w.dir, "calls.jsonl")) //nolint:gosec // beside the fake
+		if strings.Contains(string(data), `"`+word+`"`) {
+			return true
+		}
+	}
+	t.Errorf("no container ran %s", word)
+	return false
+}
+
+// A container of a command that writes may still be writing when it cannot be removed.
+func TestNoPushBesideAContainerThatWrites(t *testing.T) {
+	w := newSyncWorld(t)
+	limits.remove = 300 * time.Millisecond
+	tell(t, w.dir, "on", "update")
+	tell(t, w.dir, "after-run", "kill")
+	tell(t, w.dir, "wait-rm", "20s")
+	ans := w.ask(t, moveReq("", "closed"))
+	if ans.Error == nil || !strings.Contains(ans.Error.Message, "could not be removed") {
+		t.Fatalf("got %+v", ans.Error)
+	}
+	wantSteps(t, w.steps(t), "plain: --json dolt remote list", "sync: dolt pull", "plain: --json show", "plain: --json update")
+	const why = "a container could not be removed and may write still, so nothing was sent; "
+	if !w.marked(t) || !strings.HasPrefix(ans.NotSent, why) {
+		t.Errorf("not sent %q, files %v", ans.NotSent, w.files(t))
+	}
+}
+
+// No push follows a container that is left, one of a read too.
+func TestNoPushBesideAContainerThatIsLeft(t *testing.T) {
+	w := newSyncWorld(t)
+	limits.remove = 300 * time.Millisecond
+	tell(t, w.stateDir(t), "not-sent", "")
+	tell(t, w.dir, "on", "show")
+	tell(t, w.dir, "after-run", "kill")
+	tell(t, w.dir, "wait-rm", "20s")
+	ans := w.ask(t, moveReq("", "closed"))
+	if ans.Error == nil || !strings.Contains(ans.Error.Message, "could not be removed") {
+		t.Fatalf("got %+v", ans.Error)
+	}
+	wantSteps(t, w.steps(t), "plain: --json dolt remote list", "sync: dolt pull", "plain: --json show")
+	const why = "a container could not be removed and may write still, so nothing was sent; "
+	if !w.marked(t) || !strings.HasPrefix(ans.NotSent, why) {
+		t.Errorf("not sent %q, files %v", ans.NotSent, w.files(t))
 	}
 }

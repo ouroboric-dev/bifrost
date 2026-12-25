@@ -19,17 +19,26 @@ import (
 // container can write. It alone reads and writes these files.
 type state struct{ dir string }
 
+// flush writes what f holds to the disk; a test sets it.
+var flush = (*os.File).Sync
+
 var stateFiles = []string{"lock", "not-sent", "sending", "held", "last-pull", "last-sync"}
 
 // openState makes and checks the state folder of a scope folder whose links are resolved. It follows no link below
 // the state home, ~/.local/state; XDG_STATE_HOME is not read.
-func openState(scope string) (*state, error) {
+func openState(scope string) (_ *state, failed error) {
 	home := os.Getenv("HOME")
 	if !filepath.IsAbs(home) {
 		return nil, errors.New("HOME is not set or is not an absolute path")
 	}
 	home = filepath.Clean(home)
 	shown := func(path string) string { return "~" + strings.TrimPrefix(path, home) }
+	// The errors of the file system name the whole path, and an answer may be read by others.
+	defer func() {
+		if failed != nil {
+			failed = errors.New(strings.ReplaceAll(failed.Error(), home, "~"))
+		}
+	}()
 	dir := filepath.Join(home, ".local", "state")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
@@ -40,6 +49,7 @@ func openState(scope string) (*state, error) {
 		if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
 			return nil, err
 		}
+		// Each of the three is a folder of the operator's alone: whoever owns one above can swap what lies below it.
 		info, err := os.Lstat(dir)
 		if err != nil {
 			return nil, err
@@ -47,17 +57,13 @@ func openState(scope string) (*state, error) {
 		if !info.IsDir() {
 			return nil, fmt.Errorf("%s is not a folder", shown(dir))
 		}
-	}
-	info, err := os.Lstat(dir)
-	if err != nil {
-		return nil, err
-	}
-	if sys, ok := info.Sys().(*syscall.Stat_t); !ok || int(sys.Uid) != os.Getuid() {
-		return nil, fmt.Errorf("%s belongs to another user", shown(dir))
-	}
-	if info.Mode().Perm() != 0o700 {
-		if err := os.Chmod(dir, 0o700); err != nil { //nolint:gosec // a folder needs its x bit
-			return nil, err
+		if sys, ok := info.Sys().(*syscall.Stat_t); !ok || int(sys.Uid) != os.Getuid() {
+			return nil, fmt.Errorf("%s belongs to another user", shown(dir))
+		}
+		if info.Mode().Perm() != 0o700 {
+			if err := os.Chmod(dir, 0o700); err != nil { //nolint:gosec // a folder needs its x bit
+				return nil, err
+			}
 		}
 	}
 	for _, name := range stateFiles {
@@ -94,6 +100,7 @@ func (s *state) lock(end time.Time) (func(), error) {
 		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) //nolint:gosec // a descriptor
 		switch {
 		case err == nil:
+			s.sweep()
 			return func() { _ = f.Close() }, nil
 		case !errors.Is(err, syscall.EWOULDBLOCK):
 			_ = f.Close()
@@ -106,13 +113,40 @@ func (s *state) lock(end time.Time) (func(), error) {
 	}
 }
 
-// mark says that a change may be unsent.
+// sweep removes what a command that was killed left of a time it wrote. Only the holder of the lock writes one.
+func (s *state) sweep() {
+	for _, pattern := range []string{"last-pull-*", "last-sync-*"} {
+		left, _ := filepath.Glob(filepath.Join(s.dir, pattern))
+		for _, path := range left {
+			_ = os.Remove(path)
+		}
+	}
+}
+
+// mark says that a change may be unsent, on the disk before it returns: the change must not outlive the mark.
 func (s *state) mark() error {
 	f, err := s.open("not-sent", os.O_CREATE|os.O_WRONLY)
 	if err != nil {
 		return err
 	}
-	return f.Close()
+	err = flush(f)
+	if closed := f.Close(); err == nil {
+		err = closed
+	}
+	if err != nil {
+		return err
+	}
+	return s.flushDir()
+}
+
+// flushDir writes the names that the folder holds to the disk.
+func (s *state) flushDir() error {
+	d, err := os.Open(s.dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = d.Close() }()
+	return flush(d)
 }
 
 // marked reports an unsent change. held, the mark of something that writes for as long as it is open, is not one.
@@ -124,7 +158,10 @@ func (s *state) sending() error {
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	return s.flushDir()
 }
 
 // sent removes sending, after a push that succeeded, and nothing else.

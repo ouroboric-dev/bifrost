@@ -179,7 +179,7 @@ func container(args []string) int {
 	var env, bd []string
 	for i := 0; i < len(args); i++ {
 		switch a := args[i]; a {
-		case "--name", "--cpus", "--memory", "--network", "--entrypoint", "-w":
+		case "--name", "--timeout", "--cpus", "--memory", "--network", "--entrypoint", "-w":
 			i++
 		case "-v":
 			i++

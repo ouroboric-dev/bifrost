@@ -7,9 +7,11 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -38,8 +40,9 @@ var limits = struct{ lock, checks, pull, work, push, remove, beforeWork, beforeW
 const waitDelay = 500 * time.Millisecond
 
 // containerArgs is the one place that writes the arguments of podman run for bd. scope is the folder with its links
-// resolved.
-func containerArgs(s settings, scope string, sh shape, name string, stdin bool, bd []string) []string {
+// resolved. limit is the seconds after which the engine ends the container by itself, when the adapter was killed and
+// cannot; 0 is none.
+func containerArgs(s settings, scope string, sh shape, name string, stdin bool, limit int, bd []string) []string {
 	args := []string{"run", "--rm"}
 	if stdin {
 		args = append(args, "-i")
@@ -48,9 +51,15 @@ func containerArgs(s settings, scope string, sh shape, name string, stdin bool, 
 		"--security-opt=no-new-privileges", "--pull=never",
 		// The engine would otherwise put its own proxy variables in, a password with them.
 		"--http-proxy=false")
+	if limit > 0 {
+		args = append(args, "--timeout", strconv.Itoa(limit))
+	}
 	if sh == syncing {
 		args = append(args, "-v", s.socket+":/agent.sock", "-e", "SSH_AUTH_SOCK=/agent.sock",
-			"-e", "GIT_SSH_COMMAND="+sshCommand)
+			"-e", "GIT_SSH_COMMAND="+sshCommand,
+			// The sync runs no hooks, and git sees no repository but the one that bd names.
+			"-e", "GIT_DIR=/dev/null", "-e", "BD_NO_HOOKS=1",
+			"-e", "GIT_CONFIG_COUNT=1", "-e", "GIT_CONFIG_KEY_0=core.hooksPath", "-e", "GIT_CONFIG_VALUE_0=/dev/null")
 	} else {
 		args = append(args, "--network", "none")
 	}
@@ -142,7 +151,8 @@ func (r *runner) container(end time.Time, sh shape, args []string) bdRun {
 	ctx, cancel := context.WithDeadline(context.Background(), end)
 	defer cancel()
 	name := containerName(r.s.name)
-	stdout, stderr, started, err := podman(ctx, r.podman, containerArgs(r.s, r.s.dir, sh, name, false, args))
+	limit := int(math.Ceil(time.Until(end).Seconds())) + 2 // a little above the command's own time
+	stdout, stderr, started, err := podman(ctx, r.podman, containerArgs(r.s, r.s.dir, sh, name, false, limit, args))
 	res := bdRun{stdout: stdout.buf.Bytes(), stderr: stderr.buf.Bytes()}
 	var exit *exec.ExitError
 	exited := errors.As(err, &exit)
@@ -173,6 +183,7 @@ func (r *runner) container(end time.Time, sh shape, args []string) bdRun {
 	res.why = msg
 	if !r.remove(name) {
 		res.left = "; the container " + name + " could not be removed"
+		r.stuck = true
 	}
 	res.fail = &bdFailure{msg: msg + change + res.left, missing: true}
 	return res

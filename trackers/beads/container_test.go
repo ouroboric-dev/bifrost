@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -103,7 +104,7 @@ func TestContainerArguments(t *testing.T) {
 	head := []string{"run", "--rm"}
 	limited := []string{
 		"--name", "word-bd-1", "--cpus", "1", "--memory", "1g", "--userns=keep-id", "--cap-drop=ALL",
-		"--security-opt=no-new-privileges", "--pull=never", "--http-proxy=false",
+		"--security-opt=no-new-privileges", "--pull=never", "--http-proxy=false", "--timeout", "7",
 	}
 	vars := []string{
 		"-e", "HOME=/tmp", "-e", "BEADS_DIR=/data/.beads", "-e", "BEADS_ACTOR=Ada the agent", "-e", "BD_DISABLE_METRICS=1",
@@ -114,6 +115,9 @@ func TestContainerArguments(t *testing.T) {
 	online := []string{
 		"-v", "/run/a.sock:/agent.sock", "-e", "SSH_AUTH_SOCK=/agent.sock",
 		"-e", "GIT_SSH_COMMAND=ssh -o ControlMaster=auto -o ControlPath=/tmp/cm-%C -o ControlPersist=60",
+		// The sync runs no hooks, and git sees no repository but the one that bd names.
+		"-e", "GIT_DIR=/dev/null", "-e", "BD_NO_HOOKS=1",
+		"-e", "GIT_CONFIG_COUNT=1", "-e", "GIT_CONFIG_KEY_0=core.hooksPath", "-e", "GIT_CONFIG_VALUE_0=/dev/null",
 	}
 	for _, tc := range []struct {
 		sh    shape
@@ -125,7 +129,7 @@ func TestContainerArguments(t *testing.T) {
 		{plain, true, slices.Concat(head, []string{"-i"}, limited, offline, vars, tail)},
 		{syncing, true, slices.Concat(head, []string{"-i"}, limited, online, vars, tail)},
 	} {
-		got := containerArgs(s, "/srv/t", tc.sh, "word-bd-1", tc.stdin, []string{"--json", "list"})
+		got := containerArgs(s, "/srv/t", tc.sh, "word-bd-1", tc.stdin, 7, []string{"--json", "list"})
 		if !slices.Equal(got, tc.want) {
 			t.Errorf("shape %d, stdin %t:\n got %q\nwant %q", tc.sh, tc.stdin, got, tc.want)
 		}
@@ -157,7 +161,8 @@ func TestContainerOfARequest(t *testing.T) {
 			t.Errorf("name %q", c.Args[i])
 		}
 		s := settings{container: true, image: testImage, name: "word", actor: "ada"}
-		want := containerArgs(s, scope, plain, c.Args[i], false, []string{"--json", "list", "--all", "--limit", "0"})
+		// 40 seconds for the commands of an entry that does not sync, and two more.
+		want := containerArgs(s, scope, plain, c.Args[i], false, 42, []string{"--json", "list", "--all", "--limit", "0"})
 		if !slices.Equal(c.Args, want) {
 			t.Errorf("got %q\nwant %q", c.Args, want)
 		}
@@ -585,4 +590,35 @@ func TestALaterFailureSaysThatAChangeWasMade(t *testing.T) {
 			t.Errorf("got %+v", ans.Error)
 		}
 	})
+}
+
+// A container ends by itself when the adapter was killed and cannot remove it.
+func TestEveryContainerHasATimeLimit(t *testing.T) {
+	w := newSyncWorld(t)
+	if ans := w.ask(t, moveReq("", "closed")); ans.Error != nil {
+		t.Fatalf("%+v", ans.Error)
+	}
+	// Two seconds above the share: of the checks, the pull, the work and the push.
+	want := map[string]int{"dolt remote list": 5, "dolt pull": 11, "show": 10, "update": 10, "dolt push": 21}
+	seen := 0
+	for _, c := range runs(podmanCalls(t, w.dir)) {
+		bd := strings.Join(c.Args[slices.Index(c.Args, testImage)+1:], " ")
+		for word, most := range want {
+			if !strings.Contains(bd, word) {
+				continue
+			}
+			seen++
+			i := slices.Index(c.Args, "--timeout")
+			if i < 0 {
+				t.Errorf("%s: no --timeout: %q", bd, c.Args)
+				continue
+			}
+			if n, err := strconv.Atoi(c.Args[i+1]); err != nil || n > most || n < most-2 {
+				t.Errorf("%s: --timeout %s, want %d or a little less", bd, c.Args[i+1], most)
+			}
+		}
+	}
+	if seen != len(want) {
+		t.Errorf("saw %d of %d containers", seen, len(want))
+	}
 }

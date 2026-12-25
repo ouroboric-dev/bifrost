@@ -242,7 +242,7 @@ func (s *settings) judgePlaces(scope string) error {
 	}
 	state, stateVia, err := resolve(filepath.Join(home, ".local", "state", "bifrost", "beads"))
 	if err != nil {
-		return fmt.Errorf("the state folder's path cannot be resolved: %w", err)
+		return errors.New("the state folder's path cannot be resolved: " + strings.ReplaceAll(err.Error(), home, "~"))
 	}
 	// As for the socket: a link in the scope folder could lead the state folder anywhere.
 	if slices.ContainsFunc(append(stateVia, state), func(p string) bool { return within(p, dir) }) {

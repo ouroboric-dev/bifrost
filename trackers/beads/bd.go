@@ -88,6 +88,7 @@ type runner struct {
 
 	state *state // of an entry that syncs
 	wrote bool   // a command that writes was started
+	stuck bool   // a container could not be removed, and may write still
 }
 
 func newRunner(scope string, s settings) *runner {
@@ -162,6 +163,8 @@ func (r *runner) run(args ...string) ([]byte, *bdFailure) {
 		r.wrote = true
 	}
 	res := r.exec(r.workEnd, plain, args)
+	// In a container, container records this; on the host of an entry that syncs, here.
+	r.changed = r.changed || (r.s.sync && res.fail == nil && writes(args))
 	return res.stdout, res.fail
 }
 
