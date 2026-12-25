@@ -156,6 +156,7 @@ func (r *runner) container(args []string) ([]byte, *bdFailure) {
 		}
 		msg = "podman failed: " + oneLine(said)
 	default:
+		r.changed = r.changed || writes(args)
 		return stdout.buf.Bytes(), nil
 	}
 	// Ending podman, or losing it, does not end its container.

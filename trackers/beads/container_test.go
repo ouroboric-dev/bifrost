@@ -493,3 +493,86 @@ func TestHostBDRunsInTheJudgedFolder(t *testing.T) {
 		t.Errorf("%+v, calls %+v", ans.Error, calls)
 	}
 }
+
+// What a request had already changed when it failed is said, so that a person does not do it a second time unawares.
+func TestALaterFailureSaysThatAChangeWasMade(t *testing.T) {
+	dir, bd := fakeEngine(t), fakeBD(t)
+	t.Setenv("PATH", dir)
+	const made, look = "; a change was made", "; a change was made; look with list before you try again"
+	add := gungnir.TrackerRequest{Op: gungnir.TrackerOpAdd, ID: "x", Title: "t", State: "in_progress"}
+	move := gungnir.TrackerRequest{Op: gungnir.TrackerOpUpdate, Key: "bd-1", State: "closed", Comment: "c", ID: "c1"}
+	for name, tc := range map[string]struct {
+		req      gungnir.TrackerRequest
+		on, how  string
+		kind     gungnir.TrackerErrorKind
+		message  string
+		statuses []string // of the items afterwards
+	}{
+		"add, the show fails": {
+			add, "show", "exit 1\nError: boom", gungnir.TrackerErrorUnreachable, "Error: boom" + look,
+			[]string{"open", "in_progress"},
+		},
+		"add, the show's answer cannot be read": {
+			add, "show", "garble", gungnir.TrackerErrorUnreachable, unreadableAdd + look, []string{"open", "in_progress"},
+		},
+		"add, the create's answer cannot be read": {
+			add, "create", "garble", gungnir.TrackerErrorUnreachable, unreadableAdd + look, []string{"open", "open"},
+		},
+		"add, a later write fails": {
+			add, "update", "exit 137\nError: boom", gungnir.TrackerErrorUnreachable, "podman failed: Error: boom" + look,
+			[]string{"open", "in_progress"},
+		},
+		"update, the comments fail": {
+			move, "comments", "exit 125\nError: boom", gungnir.TrackerErrorUnreachable, "podman failed: Error: boom" + made,
+			[]string{"closed"},
+		},
+		"update, the comments' answer cannot be read": {
+			move, "comments", "garble", gungnir.TrackerErrorUnreachable,
+			"bd comments answered output this adapter cannot read" + made, []string{"closed"},
+		},
+		"an add that undid its item": {
+			gungnir.TrackerRequest{Op: gungnir.TrackerOpAdd, ID: "x", Title: "t", State: "nosuch"}, "-", "",
+			gungnir.TrackerErrorUnknownState, "bd has no status nosuch", []string{"open"},
+		},
+		"an add that could not undo its item": {
+			gungnir.TrackerRequest{Op: gungnir.TrackerOpAdd, ID: "x", Title: "t", State: "nosuch"}, "delete",
+			"exit 1\nError: boom", gungnir.TrackerErrorUnreachable, "Error: boom" + look, []string{"open"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, _, scope := places(t)
+			seedDB(t, scope, fakeDB{Next: 2, Issues: []fakeIssue{{ID: "bd-1", Title: "one", Status: "open"}}})
+			_ = os.Remove(filepath.Join(dir, "after-run"))
+			if tc.how != "" {
+				tell(t, dir, "after-run", tc.how)
+			}
+			tell(t, dir, "on", tc.on)
+			req := tc.req
+			req.Version, req.Target = 2, &gungnir.TrackerTarget{Scope: scope, Settings: plainContainer()}
+			ans := Handle(req)
+			if ans.Error == nil || ans.Error.Kind != tc.kind || ans.Error.Message != tc.message {
+				t.Errorf("got %+v, want %s %q", ans.Error, tc.kind, tc.message)
+			}
+			var statuses []string
+			for _, is := range readDB(t, scope).Issues {
+				statuses = append(statuses, is.Status)
+			}
+			if !slices.Equal(statuses, tc.statuses) {
+				t.Errorf("statuses %v, want %v", statuses, tc.statuses)
+			}
+		})
+	}
+
+	// On the host, as before (R10): nothing is added to what bd says.
+	t.Run("on the host", func(t *testing.T) {
+		_, _, scope := places(t)
+		seedDB(t, scope, fakeDB{Next: 2, RefuseComments: true, Issues: []fakeIssue{{ID: "bd-1", Title: "one", Status: "open"}}})
+		t.Setenv("PATH", bd)
+		req := move
+		req.Version, req.Target = 1, &gungnir.TrackerTarget{Scope: scope}
+		ans := Handle(req)
+		if ans.Error == nil || strings.Contains(ans.Error.Message, "change") {
+			t.Errorf("got %+v", ans.Error)
+		}
+	})
+}

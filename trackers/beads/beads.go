@@ -54,17 +54,32 @@ func Handle(req gungnir.TrackerRequest) gungnir.TrackerAnswer {
 		case gungnir.TrackerOpList:
 			return list(ans, req, r)
 		case gungnir.TrackerOpAdd:
-			return add(ans, req, r)
+			return r.told(add(ans, req, r))
 		case gungnir.TrackerOpUpdate:
-			return update(ans, req, r)
+			return r.told(update(ans, req, r))
 		}
-		return remove(ans, req, r)
+		return r.told(remove(ans, req, r))
 	}
 	return refuse(ans, gungnir.TrackerErrorInvalid, fmt.Sprintf("the op %s is not known", string(req.Op)))
 }
 
 func refuse(ans gungnir.TrackerAnswer, kind gungnir.TrackerErrorKind, msg string) gungnir.TrackerAnswer {
 	ans.Error = &gungnir.TrackerError{Kind: kind, Message: msg}
+	return ans
+}
+
+// told says in an error that the request had changed the database before it: whoever does it again would else do it
+// twice. An add has a new id each time a person types it, so it would make a second item.
+func (r *runner) told(ans gungnir.TrackerAnswer) gungnir.TrackerAnswer {
+	if ans.Error == nil || !r.changed {
+		return ans
+	}
+	failed := *ans.Error
+	failed.Message = strings.Replace(failed.Message, "; a change may have been made", "", 1) + "; a change was made"
+	if ans.Op == gungnir.TrackerOpAdd {
+		failed.Message += "; look with list before you try again"
+	}
+	ans.Error = &failed
 	return ans
 }
 
@@ -191,6 +206,7 @@ func add(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest, r *runner) gungn
 				if _, del := r.run("--json", "delete", id, "--force"); del != nil {
 					return refuse(ans, gungnir.TrackerErrorUnreachable, del.msg)
 				}
+				r.changed = false // the item it made is gone again
 			}
 			return refuse(ans, gungnir.TrackerErrorUnknownState, "bd has no status "+req.State)
 		}

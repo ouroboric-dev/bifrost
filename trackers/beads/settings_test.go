@@ -383,6 +383,12 @@ func TestPlaces(t *testing.T) {
 	t.Run("a path that cannot be told", func(t *testing.T) {
 		root, _, scope := places(t)
 		tell(t, root, "file", "")
+		t.Setenv("CONTAINER_HOST", "unix://"+root+"/file/x")
+		if _, err := parseSettings(scope, plainContainer()); err == nil ||
+			!strings.HasPrefix(err.Error(), "the engine's socket's path cannot be resolved: ") {
+			t.Errorf("engine: %v", err)
+		}
+		t.Setenv("CONTAINER_HOST", "")
 		for name, tc := range map[string]struct {
 			scope  string
 			in     map[string]string

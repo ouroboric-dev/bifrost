@@ -9,7 +9,8 @@
 //	wait-image, wait-run, wait-rm   a duration that the command waits first
 //	fail-run      the exit code of "run", and on the further lines what it says; bd does not run
 //	after-run     how "run" fails after bd ran: "exit N" and on the further lines what it says, "kill", "hold" (its
-//	              output stays open) or "flood" (more output than the adapter takes)
+//	              output stays open), "flood" (more output than the adapter takes) or "garble" (bd's answer cannot
+//	              be read, and the code is 0)
 //	on            a word of bd's arguments: wait-run and after-run are then for the calls that hold it alone
 //	vanish        "image exists" removes this program, so no container can start after it
 //
@@ -91,6 +92,9 @@ func chosen(args []string) bool {
 func after(how string) int {
 	how, said, _ := strings.Cut(how, "\n")
 	switch {
+	case how == "garble":
+		fmt.Println("}")
+		return 0
 	case how == "kill":
 		_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
 		time.Sleep(time.Second)

@@ -79,6 +79,7 @@ type runner struct {
 	checked     bool
 	checkFailed *bdFailure
 	workEnd     time.Time // when the commands in containers have used their share
+	changed     bool      // a command that writes has succeeded in a container, and was not undone
 }
 
 // run runs bd in the scope's folder, pinned to the scope's database, and returns its standard output.
