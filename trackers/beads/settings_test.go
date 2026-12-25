@@ -1,0 +1,389 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package beads
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ouroboric-dev/gungnir"
+)
+
+const (
+	testImage       = "localhost/beads:1"
+	testRemote      = "git+ssh://git@example.org/org/tracker.git"
+	testSocket      = "/run/agent/tracker.sock"
+	testFingerprint = "SHA256:0123456789abcdefghijklmnopqrstuvwxyzABCDEFG"
+)
+
+// with returns base with the pairs set; a pair with the value "-" is taken out.
+func with(base map[string]string, pairs ...string) map[string]string {
+	out := map[string]string{}
+	for k, v := range base {
+		out[k] = v
+	}
+	for i := 0; i < len(pairs); i += 2 {
+		if pairs[i+1] == "-" {
+			delete(out, pairs[i])
+			continue
+		}
+		out[pairs[i]] = pairs[i+1]
+	}
+	return out
+}
+
+func plainContainer() map[string]string {
+	return map[string]string{"run": "container", "sync": "no", "image": testImage}
+}
+
+func syncingContainer() map[string]string {
+	return map[string]string{
+		"run": "container", "image": testImage, "remote": testRemote, "socket": testSocket,
+		"fingerprint": testFingerprint,
+	}
+}
+
+// places makes a home folder and a scope folder with a database, each outside the other, and sets HOME.
+func places(t *testing.T) (root, home, scope string) {
+	t.Helper()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, scope = filepath.Join(root, "home"), filepath.Join(root, "tracker")
+	mkdir(t, home)
+	seedDB(t, scope, fakeDB{Next: 1})
+	t.Setenv("HOME", home)
+	return root, home, scope
+}
+
+func mkdir(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func link(t *testing.T, target, name string) {
+	t.Helper()
+	if err := os.Symlink(target, name); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// refused asks the adapter, with both programs there, to list and to add, and wants invalid with msg and no program run.
+func refused(t *testing.T, dir, scope string, in map[string]string, msg string) {
+	t.Helper()
+	for _, op := range []gungnir.TrackerOp{gungnir.TrackerOpList, gungnir.TrackerOpAdd} {
+		ans := Handle(gungnir.TrackerRequest{
+			Version: 2, Op: op, ID: "x", Title: "t",
+			Target: &gungnir.TrackerTarget{Scope: scope, Settings: in},
+		})
+		if ans.Error == nil || ans.Error.Kind != gungnir.TrackerErrorInvalid || ans.Error.Message != msg {
+			t.Errorf("%s: got %+v, want invalid %q", op, ans.Error, msg)
+		}
+		if ans.Version != 2 {
+			t.Errorf("%s: answer version %d", op, ans.Version)
+		}
+	}
+	if calls := podmanCalls(t, dir); len(calls) != 0 {
+		t.Errorf("podman ran: %v", calls)
+	}
+	if calls := readCallsIfAny(t, scope); len(calls) != 0 {
+		t.Errorf("bd ran: %v", calls)
+	}
+}
+
+func TestSettings(t *testing.T) {
+	dir := fakeEngine(t)
+	t.Setenv("PATH", dir)
+	_, _, scope := places(t)
+
+	five := 5 * time.Minute
+	hostSync := map[string]string{"sync": "yes"}
+	for name, tc := range map[string]struct {
+		in   map[string]string
+		want settings
+	}{
+		"none":            {map[string]string{}, settings{}},
+		"host":            {map[string]string{"run": "host"}, settings{}},
+		"not sync":        {map[string]string{"sync": "no"}, settings{}},
+		"host that syncs": {hostSync, settings{sync: true, pullAfter: five}},
+		"host that syncs with all": {
+			with(hostSync, "remote", testRemote, "socket", testSocket, "pull_after", "0s"),
+			settings{sync: true, remote: testRemote, socket: testSocket},
+		},
+		"container": {plainContainer(), settings{container: true, image: testImage, name: "bifrost-beads", actor: "agent"}},
+		"container named": {
+			with(plainContainer(), "name", "0a.b_c-d", "actor", "Ada the agent"),
+			settings{container: true, image: testImage, name: "0a.b_c-d", actor: "Ada the agent"},
+		},
+		"container that syncs": {syncingContainer(), settings{
+			container: true, image: testImage, name: "bifrost-beads", actor: "agent", sync: true, pullAfter: five,
+			remote: testRemote, socket: testSocket, fingerprint: testFingerprint,
+		}},
+		"container that says yes": {with(syncingContainer(), "sync", "yes", "pull_after", "90s"), settings{
+			container: true, image: testImage, name: "bifrost-beads", actor: "agent", sync: true,
+			pullAfter: 90 * time.Second, remote: testRemote, socket: testSocket, fingerprint: testFingerprint,
+		}},
+	} {
+		got, err := parseSettings(scope, tc.in)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		got.dir = ""
+		if got != tc.want {
+			t.Errorf("%s: got %+v, want %+v", name, got, tc.want)
+		}
+	}
+
+	const (
+		notKnown  = "; the settings are run, image, name, actor, sync, remote, pull_after, socket and fingerprint"
+		badName   = "the setting name takes lowercase letters, digits, ., _ and -, a letter or digit first"
+		badImage  = "the setting image takes the name of an image, which does not start with -"
+		badRemote = "the setting remote takes the address of the one remote, with no password in it"
+		badAge    = "the setting pull_after takes a Go duration of zero or more, such as 5m"
+		badSocket = "the setting socket takes an absolute path with no : and no line break"
+		badPrint  = "the setting fingerprint takes the fingerprint of the key, SHA256: first, as ssh-keygen -lf prints it"
+		badActor  = "the setting actor takes a name on one line"
+	)
+	control := func(k string) string { return "the setting " + k + " takes a value with no control character" }
+	noContainer := func(k string) string { return "the setting " + k + " takes a value only with run: container" }
+	noSync := func(k string) string { return "the setting " + k + " takes a value only in an entry that syncs" }
+	missing := func(k, takes string) string { return "the setting " + k + " is missing; it takes " + takes }
+	syncing := syncingContainer()
+
+	type refusal struct {
+		in  map[string]string
+		msg string
+	}
+	cases := map[string]refusal{
+		"unknown":            {with(plainContainer(), "images", "x"), `the setting "images" is not known` + notKnown},
+		"run":                {map[string]string{"run": "docker"}, "the setting run takes host or container"},
+		"run empty":          {map[string]string{"run": ""}, "the setting run takes host or container"},
+		"sync":               {map[string]string{"sync": "true"}, "the setting sync takes yes or no"},
+		"no image":           {with(plainContainer(), "image", "-"), missing("image", "the image that holds bd")},
+		"image empty":        {with(plainContainer(), "image", ""), badImage},
+		"image as an option": {with(plainContainer(), "image", "--privileged"), badImage},
+		"image on host":      {map[string]string{"image": testImage}, noContainer("image")},
+		"name on host":       {map[string]string{"name": "x"}, noContainer("name")},
+		"actor on host":      {map[string]string{"actor": "x"}, noContainer("actor")},
+		"print on host":      {with(hostSync, "fingerprint", testFingerprint), noContainer("fingerprint")},
+		"name empty":         {with(plainContainer(), "name", ""), badName},
+		"name upper":         {with(plainContainer(), "name", "Beads"), badName},
+		"name dash first":    {with(plainContainer(), "name", "-x"), badName},
+		"name with space":    {with(plainContainer(), "name", "a b"), badName},
+		"actor empty":        {with(plainContainer(), "actor", " "), badActor},
+		"actor two lines":    {with(plainContainer(), "actor", "a\u2028b"), control("actor")},
+		"remote no sync":     {with(plainContainer(), "remote", testRemote), noSync("remote")},
+		"age no sync":        {with(plainContainer(), "pull_after", "1m"), noSync("pull_after")},
+		"socket no sync":     {map[string]string{"socket": testSocket}, noSync("socket")},
+		"print no sync":      {with(plainContainer(), "fingerprint", testFingerprint), noSync("fingerprint")},
+		"no remote":          {with(syncing, "remote", "-"), missing("remote", "the address of the one remote")},
+		"no socket":          {with(syncing, "socket", "-"), missing("socket", "the absolute path of the SSH agent's socket")},
+		"no print": {
+			with(syncing, "fingerprint", "-"),
+			missing("fingerprint", "the fingerprint of the one key that the agent may hold"),
+		},
+		"sync is the default": {map[string]string{"run": "container", "image": testImage}, missing("remote", "the address of the one remote")},
+		"remote empty":        {with(syncing, "remote", ""), badRemote},
+		"password":            {with(syncing, "remote", "git+https://ada:hunter2@example.org/t.git"), badRemote},
+		"password scp":        {with(syncing, "remote", "ada:hunter2@example.org:org/t.git"), badRemote},
+		"password with slash": {with(syncing, "remote", "https://ada:hun/ter2@example.org/t.git"), badRemote},
+		"password and break":  {with(syncing, "remote", "https://ada:hunter2@example.org/\nt"), control("remote")},
+		"age no number":       {with(syncing, "pull_after", "soon"), badAge},
+		"age below zero":      {with(syncing, "pull_after", "-1s"), badAge},
+		"age empty":           {with(syncing, "pull_after", ""), badAge},
+		"socket relative":     {with(syncing, "socket", "run/agent.sock"), badSocket},
+		"socket empty":        {with(syncing, "socket", ""), badSocket},
+		"socket with colon":   {with(syncing, "socket", "/run/a:b"), badSocket},
+		"print md5":           {with(syncing, "fingerprint", "MD5:aa:bb"), badPrint},
+		"print short":         {with(syncing, "fingerprint", "SHA256:abc"), badPrint},
+	}
+	// A control character in any value is refused, whatever a caller checked before.
+	for _, k := range []string{"run", "image", "name", "actor", "sync", "remote", "pull_after", "socket", "fingerprint"} {
+		for _, c := range []string{"\x00", "\n", "\x1b", "\x7f", "\u0085", "\u009f"} {
+			cases[fmt.Sprintf("control %s %q", k, c)] = refusal{with(syncing, k, "a"+c+"b"), control(k)}
+		}
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			refused(t, dir, scope, tc.in, tc.msg)
+			_, err := parseSettings(scope, tc.in)
+			if err == nil {
+				t.Fatal("parseSettings took them")
+			}
+			if strings.Contains(err.Error(), "hunter2") || strings.Contains(err.Error(), "ter2") {
+				t.Errorf("the refusal prints the password: %v", err)
+			}
+		})
+	}
+}
+
+// An entry that syncs is refused until the adapter can sync, so none seems to sync that does not.
+func TestAnEntryThatSyncsIsUnsupported(t *testing.T) {
+	dir := fakeEngine(t)
+	t.Setenv("PATH", dir)
+	_, _, scope := places(t)
+	for _, in := range []map[string]string{syncingContainer(), {"sync": "yes"}} {
+		for _, op := range []gungnir.TrackerOp{gungnir.TrackerOpGet, gungnir.TrackerOpList, gungnir.TrackerOpAdd, gungnir.TrackerOpUpdate, gungnir.TrackerOpDelete} {
+			ans := Handle(gungnir.TrackerRequest{
+				Version: 2, Op: op, Key: "bd-1", ID: "x", Title: "t",
+				Target: &gungnir.TrackerTarget{Scope: scope, Settings: in},
+			})
+			if ans.Error == nil || ans.Error.Kind != gungnir.TrackerErrorUnsupported ||
+				ans.Error.Message != "this adapter does not sync yet; set the setting sync to no" {
+				t.Errorf("%s: got %+v", op, ans.Error)
+			}
+		}
+	}
+	if len(podmanCalls(t, dir)) != 0 || len(readCallsIfAny(t, scope)) != 0 {
+		t.Error("a program ran")
+	}
+}
+
+func TestPlaces(t *testing.T) {
+	dir := fakeEngine(t)
+	t.Setenv("PATH", dir)
+	const (
+		badScope = "target.scope takes an absolute path with no : and no line break"
+		badSock  = "the setting socket takes an absolute path with no : and no line break"
+		inside   = "the setting socket lies inside the scope folder, which every container has"
+		noHome   = "HOME is not set or is not an absolute path, so the places cannot be judged"
+	)
+	high := func(s string) string {
+		return s + ": the scope folder may not be /, the home folder or a folder above it"
+	}
+	state := func(s string) string {
+		return s + ": the scope folder may not hold the state folder ~/.local/state/bifrost/beads"
+	}
+	repo := func(s string) string {
+		return s + ": a tracker that syncs may only be in a folder outside every repository"
+	}
+
+	t.Run("relative scope", func(t *testing.T) {
+		places(t)
+		refused(t, dir, "tracker", plainContainer(), badScope)
+	})
+	t.Run("scope with a colon", func(t *testing.T) {
+		root, _, _ := places(t)
+		refused(t, dir, root+"/a:b", plainContainer(), badScope)
+		refused(t, dir, root+"/a\nb", plainContainer(), badScope)
+		mkdir(t, root+"/c:d")
+		link(t, root+"/c:d", root+"/plain")
+		refused(t, dir, root+"/plain", plainContainer(), badScope)
+	})
+	t.Run("socket whose link leads to a colon", func(t *testing.T) {
+		root, _, scope := places(t)
+		mkdir(t, root+"/c:d")
+		link(t, root+"/c:d", root+"/plain")
+		refused(t, dir, scope, with(syncingContainer(), "socket", root+"/plain/agent.sock"), badSock)
+	})
+	t.Run("socket inside the scope folder", func(t *testing.T) {
+		root, _, scope := places(t)
+		link(t, scope, root+"/link")
+		for _, socket := range []string{scope + "/agent.sock", scope, root + "/link/agent.sock", root + "/link/no/such/agent.sock"} {
+			refused(t, dir, scope, with(syncingContainer(), "socket", socket), inside)
+		}
+		// The scope folder itself may be named through a link.
+		refused(t, dir, root+"/link", with(syncingContainer(), "socket", scope+"/agent.sock"), inside)
+		// A link that lies in the scope folder is one that a container can point anywhere.
+		link(t, root+"/outside.sock", scope+"/agent.sock")
+		refused(t, dir, scope, with(syncingContainer(), "socket", scope+"/agent.sock"), inside)
+		link(t, scope+"/agent.sock", root+"/round.sock")
+		refused(t, dir, scope, with(syncingContainer(), "socket", root+"/round.sock"), inside)
+	})
+	t.Run("the root, the home folder and above", func(t *testing.T) {
+		root, home, _ := places(t)
+		link(t, "/", root+"/slash")
+		link(t, home, root+"/homelink")
+		link(t, root, home+"/above")
+		for _, scope := range []string{"/", root + "/slash", home, root + "/homelink", root, home + "/above", home + "/.."} {
+			refused(t, dir, scope, plainContainer(), high(scope))
+			refused(t, dir, scope, map[string]string{"run": "host"}, high(scope))
+		}
+	})
+	t.Run("a home folder that is a link", func(t *testing.T) {
+		root, home, _ := places(t)
+		link(t, home, root+"/homelink")
+		t.Setenv("HOME", root+"/homelink")
+		refused(t, dir, home, plainContainer(), high(home))
+	})
+	t.Run("no home folder", func(t *testing.T) {
+		_, _, scope := places(t)
+		for _, home := range []string{"", "home"} {
+			t.Setenv("HOME", home)
+			refused(t, dir, scope, plainContainer(), noHome)
+		}
+	})
+	t.Run("the state folder", func(t *testing.T) {
+		root, home, _ := places(t)
+		for _, scope := range []string{home + "/.local", home + "/.local/state", home + "/.local/state/bifrost/beads"} {
+			refused(t, dir, scope, plainContainer(), state(scope))
+		}
+		// The state folder through a link: whatever holds it where it lands.
+		mkdir(t, root+"/elsewhere/state")
+		mkdir(t, home+"/.local")
+		link(t, root+"/elsewhere/state", home+"/.local/state")
+		link(t, root+"/elsewhere", root+"/way")
+		for _, scope := range []string{root + "/elsewhere", root + "/elsewhere/state", root + "/way"} {
+			refused(t, dir, scope, plainContainer(), state(scope))
+		}
+	})
+
+	// Only an entry that syncs has to lie outside every repository.
+	repositories := func(t *testing.T) (root string, scopes []string) {
+		root, _, _ = places(t)
+		mkdir(t, root+"/repo/.git")
+		mkdir(t, root+"/repo/a/b")
+		mkdir(t, root+"/tree/sub")
+		if err := os.WriteFile(root+"/tree/.git", []byte("gitdir: elsewhere\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		mkdir(t, root+"/own/.git")
+		mkdir(t, root+"/free")
+		link(t, root+"/repo/a", root+"/into")
+		link(t, root+"/free", root+"/repo/out") // a link that a committed file chose
+		link(t, root+"/repo/out", root+"/round")
+		return root, []string{
+			root + "/repo", root + "/repo/a/b", root + "/tree", root + "/tree/sub", root + "/own",
+			root + "/into", root + "/into/b", root + "/repo/out", root + "/round",
+		}
+	}
+	t.Run("a repository", func(t *testing.T) {
+		_, scopes := repositories(t)
+		for _, scope := range scopes {
+			for _, in := range []map[string]string{syncingContainer(), {"sync": "yes"}} {
+				refused(t, dir, scope, in, repo(scope))
+			}
+		}
+	})
+	t.Run("a repository and no sync", func(t *testing.T) {
+		_, scopes := repositories(t)
+		for _, scope := range scopes {
+			for _, in := range []map[string]string{plainContainer(), {"run": "host"}} {
+				if _, err := parseSettings(scope, in); err != nil {
+					t.Errorf("%s: %v", scope, err)
+				}
+			}
+		}
+	})
+	t.Run("the resolved paths are what is used", func(t *testing.T) {
+		root, _, scope := places(t)
+		link(t, scope, root+"/link")
+		mkdir(t, root+"/sockets")
+		link(t, root+"/sockets", root+"/socketlink")
+		s, err := parseSettings(root+"/link", with(syncingContainer(), "socket", root+"/socketlink/agent.sock"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.dir != scope || s.socket != root+"/sockets/agent.sock" {
+			t.Errorf("dir %q, socket %q", s.dir, s.socket)
+		}
+	})
+}
