@@ -64,16 +64,12 @@ func (w *syncWorld) db(t *testing.T, change func(*fakeDB)) {
 	seedDB(t, w.scope, db)
 }
 
-// ask runs one request below the refusal of Handle, which stands until reads sync too.
+// ask runs one request.
 func (w *syncWorld) ask(t *testing.T, req gungnir.TrackerRequest) gungnir.TrackerAnswer {
 	t.Helper()
 	req.Version = gungnir.TrackerProtocolVersionSettings
 	req.Target = &gungnir.TrackerTarget{Scope: w.scope, Settings: w.in}
-	s, err := parseSettings(w.scope, w.in)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ans := newRunner(w.scope, s).operate(gungnir.TrackerAnswer{Version: req.Version, Op: req.Op}, req)
+	ans := Handle(req)
 	data, err := Encode(ans)
 	if err != nil {
 		t.Fatal(err)
@@ -367,7 +363,7 @@ func TestTheRemoteIsTheOneNamed(t *testing.T) {
 func TestAChangeThatIsNotSent(t *testing.T) {
 	w := newSyncWorld(t)
 	failing := fakeStep{Code: 1, Say: "Error: the remote hung up"}
-	const unsent = "the push failed: the remote hung up; the change is safe on this machine; the next operation tries again, and bifrost-beads sync sends it now"
+	const unsent = "the push failed: the remote hung up; the change is safe on this machine; the next operation tries again"
 	w.db(t, func(db *fakeDB) { db.Push = failing })
 
 	first := w.ask(t, addTwo())

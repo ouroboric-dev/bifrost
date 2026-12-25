@@ -86,9 +86,11 @@ type runner struct {
 	checkFailed *bdFailure
 	changed     bool // a command that writes has succeeded in a container, and was not undone
 
-	state *state // of an entry that syncs
-	wrote bool   // a command that writes was started
-	stuck bool   // a container could not be removed, and may write still
+	state  *state // of an entry that syncs
+	wrote  bool   // a command that writes was started
+	stuck  bool   // a container could not be removed, and may write still
+	why    string // why what is marked was not sent, where a sync of this request failed
+	synced bool   // this request pushed, and that succeeded
 }
 
 func newRunner(scope string, s settings) *runner {

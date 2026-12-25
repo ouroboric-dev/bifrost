@@ -245,3 +245,91 @@ func TestConformanceInAContainer(t *testing.T) {
 		t.Error("no container was started")
 	}
 }
+
+// syncSetup seeds as beadsSetup does, for an entry that syncs in containers: a database whose remote is the named one,
+// and a state folder of its own for each.
+type syncSetup struct {
+	beadsSetup
+	in map[string]string
+}
+
+func (s *syncSetup) Seed(ctx context.Context, req trackertest.SeedRequest) (trackertest.Seeded, error) {
+	seeded, err := s.beadsSetup.Seed(ctx, req)
+	if err != nil {
+		return seeded, err
+	}
+	seeded.Target.Settings = s.in
+	return seeded, s.change(func(db *fakeDB) { db.Remotes = []fakeRemote{{"origin", testRemote}} })
+}
+
+// change changes the database that was seeded last.
+func (s *syncSetup) change(change func(*fakeDB)) error {
+	dir, err := s.last()
+	if err != nil {
+		return err
+	}
+	data, err := os.ReadFile(filepath.Join(dir, ".beads", "fakebd.json")) //nolint:gosec // temporary folder
+	if err != nil {
+		return err
+	}
+	var db fakeDB
+	if err := json.Unmarshal(data, &db); err != nil {
+		return err
+	}
+	change(&db)
+	return writeDB(dir, db)
+}
+
+func (s *syncSetup) Fault(ctx context.Context, kind trackertest.FaultKind) (trackertest.FaultPlan, error) {
+	down := fakeStep{Code: 1, Say: "Error: the remote hung up"}
+	switch kind {
+	case trackertest.FaultNotSent:
+		return trackertest.FaultPlan{}, s.change(func(db *fakeDB) { db.Push = down })
+	case trackertest.FaultStale:
+		return trackertest.FaultPlan{}, s.change(func(db *fakeDB) { db.Pull = down })
+	}
+	plan, err := s.beadsSetup.Fault(ctx, kind)
+	if err == nil && plan.Target != nil {
+		plan.Target.Settings = s.in
+	}
+	return plan, err
+}
+
+func (s *syncSetup) BadSettings(context.Context) (map[string]string, error) {
+	return with(s.in, "image", "-"), nil
+}
+
+// TestConformanceWithSync runs the suite for an entry that syncs, with a fake engine and a fake agent.
+func TestConformanceWithSync(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "bifrost-beads")
+	out, err := exec.Command("go", "build", "-buildvcs=false", "-o", bin, "./cmd/bifrost-beads").CombinedOutput() //nolint:gosec // fixed arguments
+	if err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+	engine := fakeEngine(t)
+	if err := os.WriteFile(filepath.Join(engine, "ssh-add"), []byte(fakeSSHAdd), 0o700); err != nil { //nolint:gosec // a test script must be executable
+		t.Fatal(err)
+	}
+	tell(t, engine, "keys", theKey)
+	home := t.TempDir()
+	setup := &syncSetup{in: with(syncingContainer(), "socket", home+"/agent.sock")}
+	env := []string{"PATH=" + engine, "HOME=" + home}
+	rep := trackertest.Run(t, trackertest.Config{Program: bin, Env: env, Setup: setup})
+	if failed := rep.Failed(); len(failed) > 0 {
+		t.Fatalf("failed cases: %+v", failed)
+	}
+	wanted := map[string]bool{"settings-refused": true, "not-sent": true, "stale-read": true}
+	for _, c := range rep.Cases {
+		for name := range wanted {
+			if strings.Contains(c.Name, name) {
+				delete(wanted, name)
+				if c.Status != trackertest.Passed {
+					t.Errorf("case %s is %s: %s", c.Name, c.Status, c.Reason)
+				}
+			}
+		}
+	}
+	if len(wanted) > 0 {
+		t.Errorf("no case mentions %v", wanted)
+	}
+}

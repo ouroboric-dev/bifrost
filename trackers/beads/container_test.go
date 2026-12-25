@@ -622,3 +622,43 @@ func TestEveryContainerHasATimeLimit(t *testing.T) {
 		t.Errorf("saw %d of %d containers", seen, len(want))
 	}
 }
+
+func TestOnlyASyncHasANetwork(t *testing.T) {
+	w := newSyncWorld(t)
+	title := "new"
+	for _, req := range []gungnir.TrackerRequest{
+		{Op: gungnir.TrackerOpGet, Key: "bd-1"},
+		{Op: gungnir.TrackerOpList},
+		addTwo(),
+		{Op: gungnir.TrackerOpUpdate, Key: "bd-1", Title: title, State: "closed", Comment: "c", ID: "c1"},
+		{Op: gungnir.TrackerOpDelete, Key: "bd-1"},
+	} {
+		// The mark makes a read sync too.
+		tell(t, w.stateDir(t), "not-sent", "")
+		forget(t, w.dir)
+		if ans := w.ask(t, req); ans.Error != nil {
+			t.Fatalf("%s: %+v", req.Op, ans.Error)
+		}
+		synced := map[string]int{}
+		for _, c := range runs(podmanCalls(t, w.dir)) {
+			bd := strings.Join(c.Args[slices.Index(c.Args, testImage)+1:], " ")
+			sync := bd == "dolt pull" || bd == "dolt push"
+			sock := slices.Contains(c.Args, "SSH_AUTH_SOCK=/agent.sock") || slices.Contains(c.Args, w.in["socket"]+":/agent.sock")
+			offline := slices.Contains(c.Args, "--network")
+			if sync {
+				synced[bd]++
+			}
+			if sock != sync || offline == sync {
+				t.Errorf("%s: %q has socket %v, no network %v", req.Op, bd, sock, offline)
+			}
+		}
+		if synced["dolt pull"] != 1 || synced["dolt push"] != 1 {
+			t.Errorf("%s: synced %v", req.Op, synced)
+		}
+	}
+	forget(t, w.dir)
+	ans := Handle(gungnir.TrackerRequest{Version: 1, Op: gungnir.TrackerOpDescribe})
+	if ans.Error != nil || len(podmanCalls(t, w.dir)) != 0 {
+		t.Errorf("describe: %+v, calls %v", ans.Error, podmanCalls(t, w.dir))
+	}
+}
