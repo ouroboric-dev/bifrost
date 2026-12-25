@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -239,12 +240,19 @@ func (s *settings) judgePlaces(scope string) error {
 	if within(realHome, dir) {
 		return fmt.Errorf("%s: the scope folder may not be /, the home folder or a folder above it", scope)
 	}
-	state, _, err := resolve(filepath.Join(home, ".local", "state", "bifrost", "beads"))
+	state, stateVia, err := resolve(filepath.Join(home, ".local", "state", "bifrost", "beads"))
 	if err != nil {
 		return fmt.Errorf("the state folder's path cannot be resolved: %w", err)
 	}
-	if within(state, dir) {
+	// As for the socket: a link in the scope folder could lead the state folder anywhere.
+	if slices.ContainsFunc(append(stateVia, state), func(p string) bool { return within(p, dir) }) {
 		return fmt.Errorf("%s: the scope folder may not hold the state folder ~/.local/state/bifrost/beads", scope)
+	}
+
+	if s.container {
+		if err := judgeEngine(scope, dir); err != nil {
+			return err
+		}
 	}
 
 	if s.sync {
@@ -257,6 +265,26 @@ func (s *settings) judgePlaces(scope string) error {
 				return fmt.Errorf("%s: a tracker that syncs may only be in a folder outside every repository", scope)
 			}
 		}
+	}
+	return nil
+}
+
+// judgeEngine refuses a scope folder that holds the engine's socket: a container that has the folder would then have
+// the engine. CONTAINER_HOST names it; an engine that is not reached through a socket on this machine has none.
+func judgeEngine(scope, dir string) error {
+	socket := os.Getenv("CONTAINER_HOST")
+	if u, err := url.Parse(socket); err == nil && u.Scheme == "unix" {
+		socket = filepath.Join("/", u.Host, u.Path)
+	}
+	if !filepath.IsAbs(socket) {
+		return nil
+	}
+	real, via, err := resolve(socket)
+	if err != nil {
+		return fmt.Errorf("the engine's socket's path cannot be resolved: %w", err)
+	}
+	if slices.ContainsFunc(append(via, real), func(p string) bool { return within(p, dir) }) {
+		return fmt.Errorf("%s: the scope folder may not hold the engine's socket", scope)
 	}
 	return nil
 }

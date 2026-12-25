@@ -207,7 +207,7 @@ func TestSettings(t *testing.T) {
 	}
 	// A control character in any value is refused, whatever a caller checked before.
 	for _, k := range []string{"run", "image", "name", "actor", "sync", "remote", "pull_after", "socket", "fingerprint"} {
-		for _, c := range []string{"\x00", "\n", "\x1b", "\x7f", "\u0085", "\u009f"} {
+		for _, c := range []string{"\x00", "\n", "\x1b", "\x7f", "\u0085", "\u009f", "\u2028", "\u2029"} {
 			cases[fmt.Sprintf("control %s %q", k, c)] = refusal{with(syncing, k, "a"+c+"b"), control(k)}
 		}
 	}
@@ -333,6 +333,69 @@ func TestPlaces(t *testing.T) {
 		link(t, root+"/elsewhere", root+"/way")
 		for _, scope := range []string{root + "/elsewhere", root + "/elsewhere/state", root + "/way"} {
 			refused(t, dir, scope, plainContainer(), state(scope))
+		}
+	})
+
+	// The way to the state folder goes through a link that a container of the scope folder could point anywhere.
+	t.Run("a link to the state folder in the scope folder", func(t *testing.T) {
+		root, home, scope := places(t)
+		mkdir(t, root+"/elsewhere")
+		mkdir(t, home+"/.local")
+		link(t, root+"/elsewhere", scope+"/st")
+		link(t, scope+"/st", home+"/.local/state")
+		refused(t, dir, scope, plainContainer(), state(scope))
+		refused(t, dir, scope, map[string]string{"run": "host"}, state(scope))
+	})
+	t.Run("the engine's socket", func(t *testing.T) {
+		root, _, scope := places(t)
+		engine := func(s string) string { return s + ": the scope folder may not hold the engine's socket" }
+		link(t, scope, root+"/link")
+		link(t, root+"/outside.sock", scope+"/chosen.sock")
+		for _, host := range []string{
+			"unix://" + scope + "/podman.sock", "unix:" + scope + "/podman.sock", scope + "/podman.sock",
+			"unix://" + root + "/link/podman.sock", "unix://" + scope + "/chosen.sock",
+		} {
+			t.Setenv("CONTAINER_HOST", host)
+			refused(t, dir, scope, plainContainer(), engine(scope))
+		}
+		// An entry that runs bd on the host has no engine, and a socket elsewhere is nothing to it.
+		for host, in := range map[string]map[string]string{
+			"unix://" + scope + "/podman.sock":  {"run": "host"},
+			"unix://" + scope + "2/podman.sock": plainContainer(),
+			"ssh://core@example.org/run/p.sock": plainContainer(),
+		} {
+			t.Setenv("CONTAINER_HOST", host)
+			if _, err := parseSettings(scope, in); err != nil {
+				t.Errorf("%s: %v", host, err)
+			}
+		}
+	})
+	t.Run("a neighbour of the scope folder", func(t *testing.T) {
+		_, _, scope := places(t)
+		if _, err := parseSettings(scope, with(syncingContainer(), "socket", scope+"2/agent.sock")); err != nil {
+			t.Error(err)
+		}
+		if within("/srv/tracker2", "/srv/tracker") || !within("/srv/tracker/x", "/srv/tracker") || !within("/x", "/") {
+			t.Error("within")
+		}
+	})
+	// A path that cannot be walked, or of which it cannot be told whether it is in a repository, is refused.
+	t.Run("a path that cannot be told", func(t *testing.T) {
+		root, _, scope := places(t)
+		tell(t, root, "file", "")
+		for name, tc := range map[string]struct {
+			scope  string
+			in     map[string]string
+			starts string
+		}{
+			"scope":  {root + "/file/x", plainContainer(), root + "/file/x: the scope folder's path cannot be resolved: "},
+			"socket": {scope, with(syncingContainer(), "socket", root+"/file/x"), "the socket's path cannot be resolved: "},
+			"git":    {root + "/file", syncingContainer(), root + "/file: whether the folder lies in a repository cannot be told: "},
+		} {
+			_, err := parseSettings(tc.scope, tc.in)
+			if err == nil || !strings.HasPrefix(err.Error(), tc.starts) {
+				t.Errorf("%s: %v", name, err)
+			}
 		}
 	})
 

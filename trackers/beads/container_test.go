@@ -103,7 +103,7 @@ func TestContainerArguments(t *testing.T) {
 	head := []string{"run", "--rm"}
 	limited := []string{
 		"--name", "word-bd-1", "--cpus", "1", "--memory", "1g", "--userns=keep-id", "--cap-drop=ALL",
-		"--security-opt=no-new-privileges", "--pull=never",
+		"--security-opt=no-new-privileges", "--pull=never", "--http-proxy=false",
 	}
 	vars := []string{
 		"-e", "HOME=/tmp", "-e", "BEADS_DIR=/data/.beads", "-e", "BEADS_ACTOR=Ada the agent", "-e", "BD_DISABLE_METRICS=1",
@@ -231,18 +231,98 @@ func TestContainerRefusals(t *testing.T) {
 		t.Setenv("PATH", t.TempDir())
 		refuses(t, scope, "podman was not found on PATH")
 	})
-	// What podman says when it did not run bd is never read as what bd says about an issue.
+	// What podman says about itself is never read as what bd says about an issue. The first command of each op reads.
 	t.Run("podman fails", func(t *testing.T) {
 		tell(t, dir, "fail-run", "125\nError: image not found")
 		defer func() { _ = os.Remove(filepath.Join(dir, "fail-run")) }()
 		for _, req := range every(scope, plainContainer()) {
 			ans := Handle(req)
 			if ans.Error == nil || ans.Error.Kind != gungnir.TrackerErrorUnreachable ||
-				ans.Error.Message != "podman did not run bd: Error: image not found" {
+				ans.Error.Message != "podman failed: Error: image not found" {
 				t.Errorf("%s: got %+v", req.Op, ans.Error)
 			}
+			calls := podmanCalls(t, dir)
+			forget(t, dir)
+			removedLast(t, calls)
 		}
-		forget(t, dir)
+	})
+}
+
+// removedLast wants one container started, and as the last call its removal by name. It returns the name.
+func removedLast(t *testing.T, calls []podmanCall) string {
+	t.Helper()
+	started := runs(calls)
+	if len(started) == 0 {
+		t.Fatalf("no container: %q", calls)
+	}
+	args := started[len(started)-1].Args
+	name := args[slices.Index(args, "--name")+1]
+	last := calls[len(calls)-1].Args
+	if !slices.Equal(last, []string{"rm", "-f", "-t", "0", name}) {
+		t.Errorf("last call %q, want the removal of %s", last, name)
+	}
+	return name
+}
+
+// The client can fail after the container has started, and the container then goes on. It is removed, and what is said
+// of a command that writes is that the change may have been made.
+func TestAContainerThatMayStillRunIsRemoved(t *testing.T) {
+	dir, vanishing := fakeEngine(t), fakeEngine(t)
+	t.Setenv("PATH", dir)
+
+	for how, said := range map[string]string{
+		"exit 125\nError: the connection was lost": "Error: the connection was lost",
+		"exit 126\nError: boom":                    "Error: boom",
+		"exit 137\n":                               "exit status 137",
+		"kill":                                     "signal: killed",
+		"hold":                                     "exec: WaitDelay expired before I/O complete",
+		"flood":                                    "bd answered more than 64 MiB",
+	} {
+		name, _, _ := strings.Cut(how, "\n")
+		t.Run(name, func(t *testing.T) {
+			for word, req := range map[string]gungnir.TrackerRequest{
+				"show":     {Op: gungnir.TrackerOpGet, Key: "bd-1"},
+				"list":     {Op: gungnir.TrackerOpList, States: []string{"open"}},
+				"create":   {Op: gungnir.TrackerOpAdd, ID: "x", Title: "t", State: "open"},
+				"update":   {Op: gungnir.TrackerOpUpdate, Key: "bd-1", State: "closed"},
+				"delete":   {Op: gungnir.TrackerOpDelete, Key: "bd-1"},
+				"add":      {Op: gungnir.TrackerOpUpdate, Key: "bd-1", Comment: "c", ID: "c1"},
+				"comments": {Op: gungnir.TrackerOpUpdate, Key: "bd-1", Comment: "c", ID: "c1"},
+			} {
+				_, _, scope := places(t)
+				seedDB(t, scope, fakeDB{Next: 2, Issues: []fakeIssue{{ID: "bd-1", Title: "one", Status: "open"}}})
+				forget(t, dir)
+				tell(t, dir, "after-run", how)
+				tell(t, dir, "on", word)
+				req.Version, req.Target = 2, &gungnir.TrackerTarget{Scope: scope, Settings: plainContainer()}
+				ans := Handle(req)
+				want := "podman failed: " + said
+				if word == "create" || word == "update" || word == "delete" || word == "add" {
+					want += "; a change may have been made"
+				}
+				if ans.Error == nil || ans.Error.Kind != gungnir.TrackerErrorUnreachable || ans.Error.Message != want {
+					t.Errorf("%s: got %+v, want %q", word, ans.Error, want)
+				}
+				calls := podmanCalls(t, dir)
+				removedLast(t, calls)
+				last := runs(calls)[len(runs(calls))-1].Args
+				if !slices.Contains(last, word) {
+					t.Errorf("%s: a command ran after the one that failed: %q", word, last)
+				}
+			}
+		})
+	}
+
+	// When podman cannot be started, no container started and nothing was changed.
+	t.Run("no container started", func(t *testing.T) {
+		t.Setenv("PATH", vanishing)
+		_, _, scope := places(t)
+		tell(t, vanishing, "vanish", "")
+		ans := Handle(every(scope, plainContainer())[2])
+		if ans.Error == nil || !strings.HasPrefix(ans.Error.Message, "podman did not run: ") ||
+			strings.Contains(ans.Error.Message, "may have been made") {
+			t.Errorf("got %+v", ans.Error)
+		}
 	})
 }
 
@@ -263,12 +343,7 @@ func TestALateContainerIsRemoved(t *testing.T) {
 		if got := runs(calls); len(got) != 1 {
 			t.Fatalf("containers %q", got)
 		}
-		name := runs(calls)[0].Args[slices.Index(runs(calls)[0].Args, "--name")+1]
-		last := calls[len(calls)-1].Args
-		if !slices.Equal(last, []string{"rm", "-f", "-t", "0", name}) {
-			t.Errorf("last call %q, want the removal of %s", last, name)
-		}
-		return name
+		return removedLast(t, calls)
 	}
 
 	for _, req := range every(scope, plainContainer()) {
@@ -278,11 +353,23 @@ func TestALateContainerIsRemoved(t *testing.T) {
 			t.Errorf("%s: took %s", req.Op, d)
 		}
 		if ans.Error == nil || ans.Error.Kind != gungnir.TrackerErrorUnreachable ||
-			ans.Error.Message != "bd did not answer in time; a change may have been made" {
+			ans.Error.Message != "bd did not answer in time" {
 			t.Errorf("%s: got %+v", req.Op, ans.Error)
 		}
 		removed(t)
 	}
+
+	t.Run("a write", func(t *testing.T) {
+		tell(t, dir, "on", "delete")
+		defer func() { _ = os.Remove(filepath.Join(dir, "on")) }()
+		seedDB(t, scope, fakeDB{Next: 2, Issues: []fakeIssue{{ID: "bd-1", Title: "one", Status: "open"}}})
+		ans := Handle(every(scope, plainContainer())[4])
+		if ans.Error == nil || ans.Error.Message != "bd did not answer in time; a change may have been made" {
+			t.Errorf("got %+v", ans.Error)
+		}
+		removedLast(t, podmanCalls(t, dir))
+		forget(t, dir)
+	})
 
 	t.Run("a removal that hangs", func(t *testing.T) {
 		tell(t, dir, "wait-rm", "20s")
@@ -292,7 +379,7 @@ func TestALateContainerIsRemoved(t *testing.T) {
 			t.Errorf("took %s", d)
 		}
 		name := removed(t)
-		want := "bd did not answer in time; a change may have been made; the container " + name + " could not be removed"
+		want := "bd did not answer in time; the container " + name + " could not be removed"
 		if ans.Error == nil || ans.Error.Message != want {
 			t.Errorf("got %+v, want %q", ans.Error, want)
 		}
@@ -361,5 +448,48 @@ func TestPodmanGetsNoSecret(t *testing.T) {
 		if c.HasToken || c.BeadsDir != filepath.Join(scope, ".beads") {
 			t.Errorf("bd in the container: %+v", c)
 		}
+	}
+}
+
+// The shipped limits of a request in containers leave ygg, which ends an adapter at 60 seconds, its margin.
+func TestTheLimitsFit(t *testing.T) {
+	if limits.checks != 3*time.Second || limits.work != 40*time.Second || limits.remove != 3*time.Second {
+		t.Errorf("limits %+v", limits)
+	}
+	if sum := limits.checks + limits.work + limits.remove; sum > 55*time.Second {
+		t.Errorf("the shares make %s", sum)
+	}
+}
+
+// A request of version 1 has no settings, whatever it carries, and describe is of version 1 however it is asked.
+func TestTheVersionsAsTheyAre(t *testing.T) {
+	engine, bd := fakeEngine(t), fakeBD(t)
+	t.Setenv("PATH", bd+string(os.PathListSeparator)+engine)
+	_, _, scope := places(t)
+	ans := Handle(gungnir.TrackerRequest{
+		Version: 1, Op: gungnir.TrackerOpList, States: []string{"open"},
+		Target: &gungnir.TrackerTarget{Scope: scope, Settings: plainContainer()},
+	})
+	if ans.Error != nil || ans.Version != 1 || len(podmanCalls(t, engine)) != 0 || len(readCalls(t, scope)) != 1 {
+		t.Errorf("%+v, version %d, podman %q", ans.Error, ans.Version, podmanCalls(t, engine))
+	}
+	got := Handle(gungnir.TrackerRequest{Version: 2, Op: gungnir.TrackerOpDescribe})
+	if got.Error != nil || got.Version != 1 || !slices.Equal(got.Versions, []int{1, 2}) {
+		t.Errorf("describe: %+v", got)
+	}
+}
+
+// With run: host, bd runs in the folder that was judged, not by the path that may have changed since.
+func TestHostBDRunsInTheJudgedFolder(t *testing.T) {
+	t.Setenv("PATH", fakeBD(t))
+	root, _, scope := places(t)
+	link(t, scope, root+"/link")
+	ans := Handle(gungnir.TrackerRequest{
+		Version: 2, Op: gungnir.TrackerOpList, States: []string{"open"},
+		Target: &gungnir.TrackerTarget{Scope: root + "/link", Settings: map[string]string{"run": "host"}},
+	})
+	calls := readCalls(t, scope)
+	if ans.Error != nil || len(calls) != 1 || calls[0].BeadsDir != filepath.Join(scope, ".beads") || calls[0].Dir != scope {
+		t.Errorf("%+v, calls %+v", ans.Error, calls)
 	}
 }

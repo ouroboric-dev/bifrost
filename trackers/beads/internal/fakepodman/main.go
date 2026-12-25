@@ -7,7 +7,11 @@
 //	image         the one image that "image exists" answers yes for
 //	engine-down   "image exists" and "run" fail as an engine that does not answer does
 //	wait-image, wait-run, wait-rm   a duration that the command waits first
-//	fail-run      the exit code of "run", and on the further lines what it says
+//	fail-run      the exit code of "run", and on the further lines what it says; bd does not run
+//	after-run     how "run" fails after bd ran: "exit N" and on the further lines what it says, "kill", "hold" (its
+//	              output stays open) or "flood" (more output than the adapter takes)
+//	on            a word of bd's arguments: wait-run and after-run are then for the calls that hold it alone
+//	vanish        "image exists" removes this program, so no container can start after it
 //
 // For "run" it starts inside-bd, which lies beside it, in the folder that is mounted at /data, with the variables that
 // the arguments give. It is not named bd, so a call that skips the container finds none.
@@ -23,6 +27,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -77,7 +82,47 @@ func fail(code int, format string, a ...any) int {
 	return code
 }
 
+// chosen reports that wait-run and after-run are for this call.
+func chosen(args []string) bool {
+	word, ok := read("on")
+	return !ok || slices.Contains(args, word)
+}
+
+func after(how string) int {
+	how, said, _ := strings.Cut(how, "\n")
+	switch {
+	case how == "kill":
+		_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
+		time.Sleep(time.Second)
+	case how == "hold":
+		// A child that keeps the output open after this program has ended.
+		child := exec.Command(os.Args[0], "linger") //nolint:gosec // this program
+		child.Stdout, child.Stderr = os.Stdout, os.Stderr
+		if err := child.Start(); err != nil {
+			return fail(125, "Error: %v", err)
+		}
+		return 0
+	case how == "flood":
+		block := []byte(strings.Repeat(" ", 1<<20))
+		for range 80 {
+			if _, err := os.Stdout.Write(block); err != nil {
+				return 125
+			}
+		}
+		return 0
+	}
+	code, err := strconv.Atoi(strings.TrimPrefix(how, "exit "))
+	if err != nil {
+		return fail(125, "Error: %v", err)
+	}
+	return fail(code, "%s", said)
+}
+
 func run(args []string) int {
+	if len(args) == 1 && args[0] == "linger" {
+		time.Sleep(4 * time.Second)
+		return 0
+	}
 	if err := record(args); err != nil {
 		return fail(125, "Error: %v", err)
 	}
@@ -85,6 +130,11 @@ func run(args []string) int {
 	switch {
 	case len(args) == 3 && args[0] == "image" && args[1] == "exists":
 		wait("wait-image")
+		if _, ok := read("vanish"); ok {
+			if err := os.Remove(filepath.Join(here, "podman")); err != nil {
+				return fail(125, "Error: %v", err)
+			}
+		}
 		if down {
 			return fail(125, "Error: unable to connect to Podman")
 		}
@@ -96,7 +146,9 @@ func run(args []string) int {
 		wait("wait-rm")
 		return 0
 	case len(args) > 0 && args[0] == "run":
-		wait("wait-run")
+		if chosen(args) {
+			wait("wait-run")
+		}
 		if down {
 			return fail(125, "Error: unable to connect to Podman")
 		}
@@ -108,7 +160,11 @@ func run(args []string) int {
 			}
 			return fail(n, "%s", said)
 		}
-		return container(args[1:])
+		code := container(args[1:])
+		if how, ok := read("after-run"); ok && chosen(args) {
+			return after(how)
+		}
+		return code
 	}
 	return fail(125, "Error: unrecognized command")
 }

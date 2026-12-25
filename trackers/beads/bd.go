@@ -86,6 +86,10 @@ func (r *runner) run(args ...string) ([]byte, *bdFailure) {
 	if r.s.container {
 		return r.container(args)
 	}
+	// The folder that was judged, where the entry has settings: the request's path may lead elsewhere by now.
+	if r.s.dir != "" {
+		return hostBD(r.s.dir, args)
+	}
 	return hostBD(r.scope, args)
 }
 
