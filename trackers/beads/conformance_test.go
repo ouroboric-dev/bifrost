@@ -198,3 +198,50 @@ func TestConformance(t *testing.T) {
 		}
 	}
 }
+
+// containerSetup seeds as beadsSetup does, and gives each tracker the settings of an entry that runs containers.
+type containerSetup struct{ beadsSetup }
+
+func (s *containerSetup) Seed(ctx context.Context, req trackertest.SeedRequest) (trackertest.Seeded, error) {
+	seeded, err := s.beadsSetup.Seed(ctx, req)
+	if err == nil {
+		seeded.Target.Settings = plainContainer()
+	}
+	return seeded, err
+}
+
+// Fault keeps the settings: an unreachable tracker is a scope folder with no database.
+func (s *containerSetup) Fault(ctx context.Context, kind trackertest.FaultKind) (trackertest.FaultPlan, error) {
+	plan, err := s.beadsSetup.Fault(ctx, kind)
+	if err == nil && plan.Target != nil {
+		plan.Target.Settings = plainContainer()
+	}
+	return plan, err
+}
+
+func (s *containerSetup) BadSettings(context.Context) (map[string]string, error) {
+	return with(plainContainer(), "image", "-"), nil
+}
+
+// TestConformanceInAContainer runs the suite with a container engine and no bd on PATH.
+func TestConformanceInAContainer(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "bifrost-beads")
+	out, err := exec.Command("go", "build", "-buildvcs=false", "-o", bin, "./cmd/bifrost-beads").CombinedOutput() //nolint:gosec // fixed arguments
+	if err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+	engine := fakeEngine(t)
+	env := []string{"PATH=" + engine, "HOME=" + t.TempDir()}
+	rep := trackertest.Run(t, trackertest.Config{Program: bin, Env: env, Setup: &containerSetup{}})
+	if failed := rep.Failed(); len(failed) > 0 {
+		t.Fatalf("failed cases: %+v", failed)
+	}
+	for _, c := range rep.Cases {
+		if strings.Contains(c.Name, "settings-refused") && c.Status != trackertest.Passed {
+			t.Errorf("case %s is %s: %s", c.Name, c.Status, c.Reason)
+		}
+	}
+	if len(runs(podmanCalls(t, engine))) == 0 {
+		t.Error("no container was started")
+	}
+}

@@ -33,7 +33,7 @@ func TestDescribe(t *testing.T) {
 	if code != 0 || errb != "" {
 		t.Fatalf("code %d, stderr %q", code, errb)
 	}
-	const want = `{"version":1,"op":"describe","versions":[1],"tracker":"beads","fields":["parent","depends_on","priority","labels"],"can":{"comment":true,"edit":true,"state":true,"add":true,"delete":true},"public":"unknown"}`
+	const want = `{"version":1,"op":"describe","versions":[1,2],"tracker":"beads","fields":["parent","depends_on","priority","labels"],"can":{"comment":true,"edit":true,"state":true,"add":true,"delete":true},"public":"unknown"}`
 	if !strings.HasSuffix(out, "\n") || !reflect.DeepEqual(decode(t, out), decode(t, want)) {
 		t.Errorf("got %q", out)
 	}
@@ -54,9 +54,9 @@ func TestNotJSONObject(t *testing.T) {
 
 func TestInvalidAnswers(t *testing.T) {
 	for in, want := range map[string]string{
-		`{"version":2,"op":"describe"}`: "the request has version 2; this adapter speaks version 1",
+		`{"version":3,"op":"describe"}`: "the request has version 3; this adapter speaks versions 1 and 2",
 		`{"version":1,"op":"frob"}`:     "the op frob is not known",
-		`{"op":"describe"}`:             "the request has version 0; this adapter speaks version 1",
+		`{"op":"describe"}`:             "the request has version 0; this adapter speaks versions 1 and 2",
 	} {
 		code, out, errb := runWith(t, in)
 		if code != 0 || errb != "" {

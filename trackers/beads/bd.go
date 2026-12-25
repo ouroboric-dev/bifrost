@@ -70,8 +70,31 @@ func bdEnv(scope string) []string {
 	return append(env, "BEADS_DIR="+filepath.Join(scope, ".beads"))
 }
 
-// runBD runs bd in the scope's folder, pinned to the scope's database, and returns its standard output.
-func runBD(scope string, args ...string) ([]byte, *bdFailure) {
+// runner runs the commands of bd for one request, in the way that the entry's settings name.
+type runner struct {
+	scope string // as the request gives it
+	s     settings
+
+	podman      string // the program, once checked
+	checked     bool
+	checkFailed *bdFailure
+	workEnd     time.Time // when the commands in containers have used their share
+	changed     bool      // a command that writes has succeeded in a container, and was not undone
+}
+
+// run runs bd in the scope's folder, pinned to the scope's database, and returns its standard output.
+func (r *runner) run(args ...string) ([]byte, *bdFailure) {
+	if r.s.container {
+		return r.container(args)
+	}
+	// The folder that was judged, where the entry has settings: the request's path may lead elsewhere by now.
+	if r.s.dir != "" {
+		return hostBD(r.s.dir, args)
+	}
+	return hostBD(r.scope, args)
+}
+
+func hostBD(scope string, args []string) ([]byte, *bdFailure) {
 	path, err := exec.LookPath("bd")
 	if err != nil {
 		return nil, &bdFailure{msg: "bd was not found on PATH", missing: true}

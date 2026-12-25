@@ -13,7 +13,7 @@ func TestHandleInvalid(t *testing.T) {
 		req gungnir.TrackerRequest
 		msg string
 	}{
-		{gungnir.TrackerRequest{Version: 2, Op: gungnir.TrackerOpDescribe}, "the request has version 2; this adapter speaks version 1"},
+		{gungnir.TrackerRequest{Version: 3, Op: gungnir.TrackerOpDescribe}, "the request has version 3; this adapter speaks versions 1 and 2"},
 		{gungnir.TrackerRequest{Version: 1, Op: "frob"}, "the op frob is not known"},
 	} {
 		ans := Handle(tc.req)

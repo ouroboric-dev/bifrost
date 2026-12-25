@@ -15,13 +15,17 @@ import (
 // Handle answers one request.
 func Handle(req gungnir.TrackerRequest) gungnir.TrackerAnswer {
 	ans := gungnir.TrackerAnswer{Version: gungnir.TrackerProtocolVersion, Op: req.Op}
-	if req.Version != gungnir.TrackerProtocolVersion {
+	if req.Version != gungnir.TrackerProtocolVersion && req.Version != gungnir.TrackerProtocolVersionSettings {
 		return refuse(ans, gungnir.TrackerErrorInvalid,
-			fmt.Sprintf("the request has version %d; this adapter speaks version 1", req.Version))
+			fmt.Sprintf("the request has version %d; this adapter speaks versions 1 and 2", req.Version))
+	}
+	// An answer is of its request's version, but for describe, which is version 1 alone.
+	if req.Op != gungnir.TrackerOpDescribe {
+		ans.Version = req.Version
 	}
 	switch req.Op {
 	case gungnir.TrackerOpDescribe:
-		ans.Versions = []int{gungnir.TrackerProtocolVersion}
+		ans.Versions = []int{gungnir.TrackerProtocolVersion, gungnir.TrackerProtocolVersionSettings}
 		ans.Tracker = "beads"
 		ans.Public = "unknown"
 		ans.Can = &gungnir.TrackerCan{Comment: true, Edit: true, State: true, Add: true, Delete: true}
@@ -31,19 +35,30 @@ func Handle(req gungnir.TrackerRequest) gungnir.TrackerAnswer {
 		if req.Target == nil || req.Target.Scope == "" {
 			return refuse(ans, gungnir.TrackerErrorInvalid, "the request has no target.scope")
 		}
-		if req.Op == gungnir.TrackerOpGet {
-			return get(ans, req)
+		r := &runner{scope: req.Target.Scope}
+		// A request of version 1 has no settings, and behaves as it did before there were any.
+		if req.Version == gungnir.TrackerProtocolVersionSettings {
+			parsed, err := parseSettings(req.Target.Scope, req.Target.Settings)
+			if err != nil {
+				return refuse(ans, gungnir.TrackerErrorInvalid, oneLine(err.Error()))
+			}
+			if parsed.sync {
+				return refuse(ans, gungnir.TrackerErrorUnsupported,
+					"this adapter does not sync yet; set the setting sync to no")
+			}
+			r.s = parsed
 		}
-		if req.Op == gungnir.TrackerOpList {
-			return list(ans, req)
+		switch req.Op {
+		case gungnir.TrackerOpGet:
+			return get(ans, req, r)
+		case gungnir.TrackerOpList:
+			return list(ans, req, r)
+		case gungnir.TrackerOpAdd:
+			return r.told(add(ans, req, r))
+		case gungnir.TrackerOpUpdate:
+			return r.told(update(ans, req, r))
 		}
-		if req.Op == gungnir.TrackerOpAdd {
-			return add(ans, req)
-		}
-		if req.Op == gungnir.TrackerOpUpdate {
-			return update(ans, req)
-		}
-		return remove(ans, req)
+		return r.told(remove(ans, req, r))
 	}
 	return refuse(ans, gungnir.TrackerErrorInvalid, fmt.Sprintf("the op %s is not known", string(req.Op)))
 }
@@ -53,13 +68,28 @@ func refuse(ans gungnir.TrackerAnswer, kind gungnir.TrackerErrorKind, msg string
 	return ans
 }
 
+// told says in an error that the request had changed the database before it: whoever does it again would else do it
+// twice. An add has a new id each time a person types it, so it would make a second item.
+func (r *runner) told(ans gungnir.TrackerAnswer) gungnir.TrackerAnswer {
+	if ans.Error == nil || !r.changed {
+		return ans
+	}
+	failed := *ans.Error
+	failed.Message = strings.Replace(failed.Message, "; a change may have been made", "", 1) + "; a change was made"
+	if ans.Op == gungnir.TrackerOpAdd {
+		failed.Message += "; look with list before you try again"
+	}
+	ans.Error = &failed
+	return ans
+}
+
 // Encode marshals an answer.
 func Encode(ans gungnir.TrackerAnswer) ([]byte, error) {
 	return json.Marshal(ans)
 }
 
-func get(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest) gungnir.TrackerAnswer {
-	is, failed := find(req.Target.Scope, req.Key)
+func get(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest, r *runner) gungnir.TrackerAnswer {
+	is, failed := find(r, req.Key)
 	if failed != nil {
 		return refuse(ans, failed.Kind, failed.Message)
 	}
@@ -75,8 +105,8 @@ const unreadableShow = "bd show answered output this adapter cannot read"
 
 // find is the issue whose id is exactly key. bd also takes a part of an id, and so would read, change or delete
 // another issue than the one asked for.
-func find(scope, key string) (bdIssue, *gungnir.TrackerError) {
-	out, fail := runBD(scope, "--json", "show", "--", key)
+func find(r *runner, key string) (bdIssue, *gungnir.TrackerError) {
+	out, fail := r.run("--json", "show", "--", key)
 	if fail != nil {
 		return bdIssue{}, &gungnir.TrackerError{Kind: classify(fail, true), Message: fail.msg}
 	}
@@ -92,8 +122,8 @@ func find(scope, key string) (bdIssue, *gungnir.TrackerError) {
 
 const unreadableList = "bd list answered output this adapter cannot read"
 
-func list(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest) gungnir.TrackerAnswer {
-	out, fail := runBD(req.Target.Scope, "--json", "list", "--all", "--limit", "0")
+func list(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest, r *runner) gungnir.TrackerAnswer {
+	out, fail := r.run("--json", "list", "--all", "--limit", "0")
 	if fail != nil {
 		return refuse(ans, classify(fail, false), fail.msg)
 	}
@@ -120,7 +150,7 @@ const unreadableAdd = "bd answered output this adapter cannot read"
 // bdNewStatus is the status bd gives a new issue.
 const bdNewStatus = "open"
 
-func add(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest) gungnir.TrackerAnswer {
+func add(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest, r *runner) gungnir.TrackerAnswer {
 	body := ""
 	if req.Body != nil {
 		body = *req.Body
@@ -133,10 +163,9 @@ func add(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest) gungnir.TrackerA
 	case strings.Contains(body, "\x00"), strings.Contains(req.ID, "\x00"):
 		return refuse(ans, gungnir.TrackerErrorInvalid, "the request holds a NUL byte")
 	}
-	scope := req.Target.Scope
 	ref := "ygg-add:" + req.ID
 
-	out, fail := runBD(scope, "--json", "list", "--all", "--limit", "0")
+	out, fail := r.run("--json", "list", "--all", "--limit", "0")
 	if fail != nil {
 		return refuse(ans, gungnir.TrackerErrorUnreachable, fail.msg)
 	}
@@ -153,7 +182,7 @@ func add(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest) gungnir.TrackerA
 	}
 	created := current == nil
 	if created {
-		out, fail = runBD(scope, "--json", "create", "--title="+req.Title, "--description="+body, "--external-ref="+ref)
+		out, fail = r.run("--json", "create", "--title="+req.Title, "--description="+body, "--external-ref="+ref)
 		if fail != nil {
 			return refuse(ans, gungnir.TrackerErrorUnreachable, fail.msg)
 		}
@@ -168,21 +197,22 @@ func add(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest) gungnir.TrackerA
 	// A repeated add finishes a first one that stopped before its status was set, and moves nothing else: an issue
 	// that has left bd's default status may have been moved by a person.
 	if req.State != "" && current.Status != req.State && (created || current.Status == bdNewStatus) {
-		if _, fail = runBD(scope, "--json", "update", id, "--status="+req.State); fail != nil {
+		if _, fail = r.run("--json", "update", id, "--status="+req.State); fail != nil {
 			low := strings.ToLower(fail.msg)
 			if !strings.Contains(low, "invalid status") && !strings.Contains(low, "unknown status") {
 				return refuse(ans, gungnir.TrackerErrorUnreachable, fail.msg)
 			}
 			if created {
-				if _, del := runBD(scope, "--json", "delete", id, "--force"); del != nil {
+				if _, del := r.run("--json", "delete", id, "--force"); del != nil {
 					return refuse(ans, gungnir.TrackerErrorUnreachable, del.msg)
 				}
+				r.changed = false // the item it made is gone again
 			}
 			return refuse(ans, gungnir.TrackerErrorUnknownState, "bd has no status "+req.State)
 		}
 	}
 
-	out, fail = runBD(scope, "--json", "show", id)
+	out, fail = r.run("--json", "show", id)
 	if fail != nil {
 		return refuse(ans, gungnir.TrackerErrorUnreachable, fail.msg)
 	}
@@ -203,14 +233,14 @@ func addAnswer(ans gungnir.TrackerAnswer, is bdIssue) gungnir.TrackerAnswer {
 }
 
 // remove deletes the issue; --force keeps bd from asking for a confirmation.
-func remove(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest) gungnir.TrackerAnswer {
+func remove(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest, r *runner) gungnir.TrackerAnswer {
 	if req.Key == "" || strings.HasPrefix(req.Key, "-") || strings.Contains(req.Key, "\x00") {
 		return refuse(ans, gungnir.TrackerErrorInvalid, "the key is empty, starts with - or holds a NUL byte")
 	}
-	if _, failed := find(req.Target.Scope, req.Key); failed != nil {
+	if _, failed := find(r, req.Key); failed != nil {
 		return refuse(ans, failed.Kind, failed.Message)
 	}
-	if _, fail := runBD(req.Target.Scope, "--json", "delete", req.Key, "--force"); fail != nil {
+	if _, fail := r.run("--json", "delete", req.Key, "--force"); fail != nil {
 		return refuse(ans, classify(fail, true), fail.msg)
 	}
 	return ans
@@ -222,7 +252,7 @@ type bdComment struct {
 	Text string `json:"text"`
 }
 
-func update(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest) gungnir.TrackerAnswer {
+func update(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest, r *runner) gungnir.TrackerAnswer {
 	body := ""
 	if req.Body != nil {
 		body = *req.Body
@@ -235,9 +265,7 @@ func update(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest) gungnir.Track
 	case strings.Contains(body, "\x00"), strings.Contains(req.Comment, "\x00"), strings.Contains(req.ID, "\x00"):
 		return refuse(ans, gungnir.TrackerErrorInvalid, "the request holds a NUL byte")
 	}
-	scope := req.Target.Scope
-
-	shown, failed := find(scope, req.Key)
+	shown, failed := find(r, req.Key)
 	if failed != nil {
 		return refuse(ans, failed.Kind, failed.Message)
 	}
@@ -261,8 +289,8 @@ func update(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest) gungnir.Track
 	}
 	if len(args) > 2 {
 		args = append(args, "--", req.Key)
-		if _, fail = runBD(scope, args...); fail != nil {
-			kind := updateFailure(scope, req, fail)
+		if _, fail = r.run(args...); fail != nil {
+			kind := updateFailure(r, req, fail)
 			if kind == gungnir.TrackerErrorUnknownState {
 				return refuse(ans, kind, "bd has no status "+req.State)
 			}
@@ -271,7 +299,7 @@ func update(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest) gungnir.Track
 	}
 
 	if req.Comment != "" {
-		if fail := addComment(scope, req); fail != nil {
+		if fail := addComment(r, req); fail != nil {
 			return refuse(ans, gungnir.TrackerErrorUnreachable, fail.msg)
 		}
 	}
@@ -279,7 +307,7 @@ func update(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest) gungnir.Track
 }
 
 // updateFailure says what a failed bd update means.
-func updateFailure(scope string, req gungnir.TrackerRequest, fail *bdFailure) gungnir.TrackerErrorKind {
+func updateFailure(r *runner, req gungnir.TrackerRequest, fail *bdFailure) gungnir.TrackerErrorKind {
 	if req.State == "" || fail.missing {
 		return gungnir.TrackerErrorUnreachable
 	}
@@ -287,7 +315,7 @@ func updateFailure(scope string, req gungnir.TrackerRequest, fail *bdFailure) gu
 	if strings.Contains(low, "invalid status") || strings.Contains(low, "unknown status") {
 		return gungnir.TrackerErrorUnknownState
 	}
-	if _, again := runBD(scope, "--json", "show", "--", req.Key); again == nil {
+	if _, again := r.run("--json", "show", "--", req.Key); again == nil {
 		return gungnir.TrackerErrorTransitionRefused
 	}
 	return gungnir.TrackerErrorUnreachable
@@ -295,9 +323,9 @@ func updateFailure(scope string, req gungnir.TrackerRequest, fail *bdFailure) gu
 
 // addComment adds the comment unless the last comment with this id already has this text. bd cannot edit a comment, so
 // other text under the same id is a further comment, and the last one is current. bd lists comments oldest first.
-func addComment(scope string, req gungnir.TrackerRequest) *bdFailure {
+func addComment(r *runner, req gungnir.TrackerRequest) *bdFailure {
 	marker := commentMarker + req.ID + " -->"
-	out, fail := runBD(scope, "--json", "comments", "--", req.Key)
+	out, fail := r.run("--json", "comments", "--", req.Key)
 	if fail != nil {
 		return fail
 	}
@@ -314,6 +342,6 @@ func addComment(scope string, req gungnir.TrackerRequest) *bdFailure {
 	if current == req.Comment+"\n"+marker {
 		return nil
 	}
-	_, fail = runBD(scope, "--json", "comments", "add", "--", req.Key, req.Comment+"\n"+marker)
+	_, fail = r.run("--json", "comments", "add", "--", req.Key, req.Comment+"\n"+marker)
 	return fail
 }
