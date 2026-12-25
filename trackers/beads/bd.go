@@ -75,54 +75,148 @@ type runner struct {
 	scope string // as the request gives it
 	s     settings
 
+	began      time.Time // by now, for the rule of the time that is left
+	end        time.Time // no phase runs past it
+	checksEnd  time.Time
+	workEnd    time.Time // when the commands that do the work have used their share
+	removeLeft time.Duration
+
 	podman      string // the program, once checked
 	checked     bool
 	checkFailed *bdFailure
-	workEnd     time.Time // when the commands in containers have used their share
-	changed     bool      // a command that writes has succeeded in a container, and was not undone
+	changed     bool // a command that writes has succeeded in a container, and was not undone
+
+	state *state // of an entry that syncs
+	wrote bool   // a command that writes was started
 }
 
-// run runs bd in the scope's folder, pinned to the scope's database, and returns its standard output.
-func (r *runner) run(args ...string) ([]byte, *bdFailure) {
-	if r.s.container {
-		return r.container(args)
+func newRunner(scope string, s settings) *runner {
+	total := limits.checks + limits.alone
+	if s.sync {
+		total = syncTotal()
 	}
-	// The folder that was judged, where the entry has settings: the request's path may lead elsewhere by now.
+	return &runner{scope: scope, s: s, began: now(), end: time.Now().Add(total), removeLeft: limits.remove}
+}
+
+// deadline is when a phase that starts now, with this share, has to end.
+func (r *runner) deadline(share time.Duration) time.Time {
+	if end := time.Now().Add(share); end.Before(r.end) {
+		return end
+	}
+	return r.end
+}
+
+// checksDeadline is when the checks have used their share, which they have together.
+func (r *runner) checksDeadline() time.Time {
+	if r.checksEnd.IsZero() {
+		r.checksEnd = r.deadline(limits.checks)
+	}
+	return r.checksEnd
+}
+
+// bdRun is how one command of bd went.
+type bdRun struct {
+	stdout, stderr []byte
+	fail           *bdFailure
+	exited         bool   // bd itself ended with a code that is not 0
+	cut            bool   // the time ran out
+	why, left      string // of a container that was to be removed: what happened, and the text for one that could not be
+}
+
+// dir is the folder bd works in: the one that was judged, where the entry has settings, since the request's path may
+// lead elsewhere by now.
+func (r *runner) dir() string {
 	if r.s.dir != "" {
-		return hostBD(r.s.dir, args)
+		return r.s.dir
 	}
-	return hostBD(r.scope, args)
+	return r.scope
 }
 
-func hostBD(scope string, args []string) ([]byte, *bdFailure) {
+// run runs one command of the work, pinned to the scope's database, and returns its standard output. In an entry that
+// syncs, a command that writes starts only with time left for it, and after the mark is made.
+func (r *runner) run(args ...string) ([]byte, *bdFailure) {
+	if !r.s.container && !r.s.sync {
+		ctx, cancel := context.WithTimeout(context.Background(), bdTimeout)
+		defer cancel()
+		res := hostBD(ctx, r.dir(), args, nil, "bd did not answer within 30s")
+		return res.stdout, res.fail
+	}
+	if r.workEnd.IsZero() {
+		share := limits.alone
+		if r.s.sync {
+			share = limits.work
+		}
+		r.workEnd = r.deadline(share)
+	}
+	if r.s.sync && writes(args) {
+		if time.Until(r.workEnd) < limits.beforeWrite {
+			msg := "too little time is left for the change; nothing was written"
+			if r.wrote {
+				msg = "too little time is left for the rest of the change"
+			}
+			return nil, &bdFailure{msg: msg, missing: true}
+		}
+		if err := r.state.mark(); err != nil {
+			return nil, &bdFailure{msg: oneLine("the mark cannot be made, so bd did not write: " + err.Error()), missing: true}
+		}
+		r.wrote = true
+	}
+	res := r.exec(r.workEnd, plain, args)
+	return res.stdout, res.fail
+}
+
+// exec runs one command of bd, in the shape sh, and ends it at end. A pull and a push are of the syncing shape.
+func (r *runner) exec(end time.Time, sh shape, args []string) bdRun {
+	if r.s.container {
+		return r.container(end, sh, args)
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), end)
+	defer cancel()
+	var env []string
+	if sh == syncing && r.s.socket != "" {
+		env = []string{"SSH_AUTH_SOCK=" + r.s.socket}
+	}
+	late := "bd did not answer in time"
+	if writes(args) {
+		late += "; a change may have been made"
+	}
+	return hostBD(ctx, r.dir(), args, env, late)
+}
+
+// hostBD runs the bd on PATH in dir, with more variables after the others.
+func hostBD(ctx context.Context, dir string, args, more []string, late string) bdRun {
 	path, err := exec.LookPath("bd")
 	if err != nil {
-		return nil, &bdFailure{msg: "bd was not found on PATH", missing: true}
+		return bdRun{fail: &bdFailure{msg: "bd was not found on PATH", missing: true}}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), bdTimeout)
-	defer cancel()
 	cmd := exec.CommandContext(ctx, path, args...) //nolint:gosec // path from LookPath("bd"); arguments are fixed by the adapter, no shell
-	cmd.Dir = scope
-	cmd.Env = bdEnv(scope)
+	cmd.Dir = dir
+	cmd.Env = append(bdEnv(dir), more...)
 	stdout := &limitWriter{max: maxBDOutput}
 	stderr := &limitWriter{max: 64 << 10}
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
-	cmd.WaitDelay = time.Second
+	cmd.WaitDelay = waitDelay
 	err = cmd.Run()
+	res := bdRun{stdout: stdout.buf.Bytes(), stderr: stderr.buf.Bytes()}
+	var exit *exec.ExitError
 	switch {
 	case ctx.Err() != nil:
-		return nil, &bdFailure{msg: "bd did not answer within 30s"}
+		res.cut, res.fail = true, &bdFailure{msg: late}
 	case stdout.over:
-		return nil, &bdFailure{msg: "bd answered more than 64 MiB"}
+		res.fail = &bdFailure{msg: "bd answered more than 64 MiB"}
+	case errors.As(err, &exit):
+		res.exited, res.fail = true, &bdFailure{msg: oneLine(failureText(stderr.buf.String(), stdout.buf.Bytes()))}
 	case err != nil:
-		var exit *exec.ExitError
-		if errors.As(err, &exit) {
-			return nil, &bdFailure{msg: oneLine(failureText(stderr.buf.String(), stdout.buf.Bytes()))}
-		}
-		return nil, &bdFailure{msg: oneLine("bd did not run: " + err.Error())}
+		res.fail = &bdFailure{msg: oneLine("bd did not run: " + err.Error())}
 	}
-	return stdout.buf.Bytes(), nil
+	if res.fail != nil {
+		res.stdout = nil
+		if res.exited {
+			res.stdout = stdout.buf.Bytes()
+		}
+	}
+	return res
 }
 
 // failureText is what bd said about a failure: its standard error, or else the error of the JSON object that some

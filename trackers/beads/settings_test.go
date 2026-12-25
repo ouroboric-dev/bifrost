@@ -405,6 +405,29 @@ func TestPlaces(t *testing.T) {
 		}
 	})
 
+	// A container of a scope folder inside the state folder could write another tracker's marks.
+	t.Run("inside the state folder", func(t *testing.T) {
+		root, home, _ := places(t)
+		state := home + "/.local/state/bifrost/beads"
+		mkdir(t, state+"/0123/deeper")
+		link(t, state+"/0123", root+"/into")
+		in := func(s string) string {
+			return s + ": the scope folder may not lie inside the state folder ~/.local/state/bifrost/beads"
+		}
+		for _, scope := range []string{state + "/0123", state + "/0123/deeper", state + "/not-there", root + "/into"} {
+			refused(t, dir, scope, plainContainer(), in(scope))
+			refused(t, dir, scope, map[string]string{"run": "host"}, in(scope))
+		}
+	})
+	t.Run("inside a state folder that is a link", func(t *testing.T) {
+		root, home, _ := places(t)
+		mkdir(t, root+"/elsewhere/bifrost/beads/0123")
+		mkdir(t, home+"/.local")
+		link(t, root+"/elsewhere", home+"/.local/state")
+		scope := root + "/elsewhere/bifrost/beads/0123"
+		refused(t, dir, scope, plainContainer(), scope+": the scope folder may not lie inside the state folder ~/.local/state/bifrost/beads")
+	})
+
 	// Only an entry that syncs has to lie outside every repository.
 	repositories := func(t *testing.T) (root string, scopes []string) {
 		root, _, _ = places(t)

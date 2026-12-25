@@ -329,7 +329,7 @@ func TestAContainerThatMayStillRunIsRemoved(t *testing.T) {
 func TestALateContainerIsRemoved(t *testing.T) {
 	old := limits
 	t.Cleanup(func() { limits = old })
-	limits.work, limits.remove = 500*time.Millisecond, 500*time.Millisecond
+	limits.alone, limits.remove = 500*time.Millisecond, 500*time.Millisecond
 
 	dir := fakeEngine(t)
 	t.Setenv("PATH", dir)
@@ -390,7 +390,7 @@ func TestALateContainerIsRemoved(t *testing.T) {
 func TestTheWorkShareIsOneForAllCommands(t *testing.T) {
 	old := limits
 	t.Cleanup(func() { limits = old })
-	limits.work = 1500 * time.Millisecond
+	limits.alone = 1500 * time.Millisecond
 
 	dir := fakeEngine(t)
 	t.Setenv("PATH", dir)
@@ -453,11 +453,21 @@ func TestPodmanGetsNoSecret(t *testing.T) {
 
 // The shipped limits of a request in containers leave ygg, which ends an adapter at 60 seconds, its margin.
 func TestTheLimitsFit(t *testing.T) {
-	if limits.checks != 3*time.Second || limits.work != 40*time.Second || limits.remove != 3*time.Second {
-		t.Errorf("limits %+v", limits)
+	s := time.Second
+	got := []time.Duration{
+		limits.lock, limits.checks, limits.pull, limits.work, limits.push, limits.remove, limits.beforeWork,
+		limits.beforeWrite, limits.alone,
 	}
-	if sum := limits.checks + limits.work + limits.remove; sum > 55*time.Second {
-		t.Errorf("the shares make %s", sum)
+	if want := []time.Duration{13 * s, 3 * s, 9 * s, 8 * s, 19 * s, 3 * s, 27 * s, 3 * s, 40 * s}; !slices.Equal(got, want) {
+		t.Errorf("limits %v, want %v", got, want)
+	}
+	for _, sum := range []time.Duration{
+		limits.lock + limits.checks + limits.pull + limits.work + limits.push + limits.remove,
+		limits.checks + limits.alone + limits.remove,
+	} {
+		if sum > 55*s {
+			t.Errorf("the shares make %s", sum)
+		}
 	}
 }
 

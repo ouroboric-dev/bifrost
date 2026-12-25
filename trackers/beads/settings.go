@@ -248,6 +248,10 @@ func (s *settings) judgePlaces(scope string) error {
 	if slices.ContainsFunc(append(stateVia, state), func(p string) bool { return within(p, dir) }) {
 		return fmt.Errorf("%s: the scope folder may not hold the state folder ~/.local/state/bifrost/beads", scope)
 	}
+	// A container of such a folder could write the marks of another tracker.
+	if within(dir, state) {
+		return fmt.Errorf("%s: the scope folder may not lie inside the state folder ~/.local/state/bifrost/beads", scope)
+	}
 
 	if s.container {
 		if err := judgeEngine(scope, dir); err != nil {

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type dep struct {
@@ -23,6 +24,20 @@ type dep struct {
 type comment struct {
 	ID   int    `json:"id"`
 	Text string `json:"text"`
+}
+
+type remote struct {
+	Name string `json:"name"`
+	URL  string `json:"url"`
+}
+
+// step is how "dolt pull" or "dolt push" behaves: what it prints ("Pull complete." or "Push complete." when nothing is
+// said and the code is 0), its exit code, how long it waits, and what a pull brings.
+type step struct {
+	Say    string  `json:"say,omitempty"`
+	Code   int     `json:"code,omitempty"`
+	Wait   string  `json:"wait,omitempty"`
+	Brings []issue `json:"brings,omitempty"`
 }
 
 type issue struct {
@@ -43,6 +58,12 @@ type database struct {
 	RefuseStatus   bool     `json:"refuse_status"`
 	RefuseComments bool     `json:"refuse_comments"`
 	Issues         []issue  `json:"issues"`
+
+	Remotes []remote          `json:"remotes,omitempty"`
+	Pull    step              `json:"pull,omitempty"`
+	Push    step              `json:"push,omitempty"`
+	Waits   map[string]string `json:"waits,omitempty"` // by command: how long it waits before it does anything
+	Sent    []issue           `json:"sent,omitempty"`  // the issues as the last good push found them
 }
 
 func main() {
@@ -85,6 +106,7 @@ func logCall(dbPath string, args []string) {
 		"beads_dir": os.Getenv("BEADS_DIR"),
 		"beads_db":  os.Getenv("BEADS_DB"),
 		"has_token": os.Getenv("YGG_TRACKER_TOKEN") != "",
+		"sock":      os.Getenv("SSH_AUTH_SOCK"),
 		"args":      args,
 	})
 	if err != nil {
@@ -112,6 +134,12 @@ func run(args []string) int {
 	if err := json.Unmarshal(raw, &db); err != nil {
 		return fail(1, "Error: the database does not parse: %v", err)
 	}
+	if len(args) == 2 && args[0] == "dolt" {
+		return syncStep(dbPath, db, args[1])
+	}
+	if len(args) > 1 && args[0] == "--json" {
+		wait(db.Waits[args[1]])
+	}
 	if len(args) == 0 || args[0] != "--json" {
 		return fail(2, "fakebd: only --json is supported")
 	}
@@ -137,6 +165,14 @@ func run(args []string) int {
 			}
 		}
 	}
+	if len(args) == 3 && args[0] == "dolt" && args[1] == "remote" && args[2] == "list" {
+		out, err := json.Marshal(append([]remote{}, db.Remotes...))
+		if err != nil {
+			return fail(1, "Error: %v", err)
+		}
+		fmt.Println(string(out))
+		return 0
+	}
 	switch args[0] {
 	case "show":
 		return show(db, args[1:])
@@ -152,6 +188,50 @@ func run(args []string) int {
 		return remove(dbPath, db, args[1:])
 	}
 	return fail(2, "fakebd: unknown command %s", args[0])
+}
+
+// wait sleeps, and ends at once when the parent is gone: a test that cut its caller off leaves nothing running.
+func wait(s string) {
+	d, err := time.ParseDuration(s)
+	if err != nil {
+		return
+	}
+	parent := os.Getppid()
+	for end := time.Now().Add(d); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		if os.Getppid() != parent {
+			os.Exit(1)
+		}
+	}
+}
+
+func syncStep(dbPath string, db database, name string) int {
+	s, done := db.Pull, "Pull complete."
+	if name == "push" {
+		s, done = db.Push, "Push complete."
+	}
+	wait(s.Wait)
+	if s.Code != 0 {
+		return fail(s.Code, "%s", s.Say)
+	}
+	if s.Say != "" {
+		fmt.Println(s.Say)
+		return 0
+	}
+	// Read again: a test may have changed the database while this waited.
+	raw, err := os.ReadFile(dbPath) //nolint:gosec // the fake bd reads the database it was pointed at, by design
+	if err != nil || json.Unmarshal(raw, &db) != nil {
+		return fail(1, "Error: the database does not parse")
+	}
+	if name == "push" {
+		db.Sent = slices.Clone(db.Issues)
+	} else {
+		db.Issues, db.Pull.Brings = append(db.Issues, s.Brings...), nil
+	}
+	if code := save(dbPath, db); code != 0 {
+		return code
+	}
+	fmt.Println(done)
+	return 0
 }
 
 func show(db database, args []string) int {

@@ -26,11 +26,16 @@ const (
 const sshCommand = "ssh -o ControlMaster=auto -o ControlPath=/tmp/cm-%C -o ControlPersist=60"
 
 // limits are the shares of the time of one request; tests shorten them. ygg ends an adapter at 60 seconds.
-var limits = struct{ checks, work, remove time.Duration }{
-	checks: 3 * time.Second,
-	work:   40 * time.Second, // the commands of bd together, in an entry that does not sync
-	remove: 3 * time.Second,
+var limits = struct{ lock, checks, pull, work, push, remove, beforeWork, beforeWrite, alone time.Duration }{
+	lock: 13 * time.Second, checks: 3 * time.Second, pull: 9 * time.Second, work: 8 * time.Second,
+	push: 19 * time.Second, remove: 3 * time.Second,
+	beforeWork:  27 * time.Second, // for the work and the push, or a change does not start its work
+	beforeWrite: 3 * time.Second,  // of the work's share, or no command that writes starts
+	alone:       40 * time.Second, // the commands of bd together, in an entry that does not sync
 }
+
+// waitDelay is how long the output of a program that has ended, or was ended, is still waited for.
+const waitDelay = 500 * time.Millisecond
 
 // containerArgs is the one place that writes the arguments of podman run for bd. scope is the folder with its links
 // resolved.
@@ -83,7 +88,7 @@ func podman(ctx context.Context, path string, args []string) (stdout, stderr *li
 	stderr = &limitWriter{max: 64 << 10}
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
-	cmd.WaitDelay = time.Second
+	cmd.WaitDelay = waitDelay
 	err = cmd.Run()
 	return stdout, stderr, cmd.Process != nil, err
 }
@@ -91,6 +96,14 @@ func podman(ctx context.Context, path string, args []string) (stdout, stderr *li
 // check looks, before the first container of a request, for the database, the engine and the image. It never builds or
 // pulls an image.
 func (r *runner) check() *bdFailure {
+	if r.checked {
+		return r.checkFailed
+	}
+	r.checked, r.checkFailed = true, r.look()
+	return r.checkFailed
+}
+
+func (r *runner) look() *bdFailure {
 	if info, err := os.Stat(filepath.Join(r.s.dir, ".beads")); err != nil || !info.IsDir() {
 		return &bdFailure{msg: oneLine("the scope folder " + r.scope + " holds no .beads"), missing: true}
 	}
@@ -99,7 +112,7 @@ func (r *runner) check() *bdFailure {
 		return &bdFailure{msg: "podman was not found on PATH", missing: true}
 	}
 	r.podman = path
-	ctx, cancel := context.WithTimeout(context.Background(), limits.checks)
+	ctx, cancel := context.WithDeadline(context.Background(), r.checksDeadline())
 	defer cancel()
 	_, _, _, err = podman(ctx, path, []string{"image", "exists", r.s.image})
 	var exit *exec.ExitError
@@ -112,16 +125,10 @@ func (r *runner) check() *bdFailure {
 	return &bdFailure{msg: "the container engine does not answer", missing: true}
 }
 
-// container runs bd in a new container of the plain shape and returns its standard output.
-func (r *runner) container(args []string) ([]byte, *bdFailure) {
-	if !r.checked {
-		r.checked, r.checkFailed = true, r.check()
-	}
-	if r.checkFailed != nil {
-		return nil, r.checkFailed
-	}
-	if r.workEnd.IsZero() {
-		r.workEnd = time.Now().Add(limits.work)
+// container runs bd in a new container of the shape sh, and ends it at end.
+func (r *runner) container(end time.Time, sh shape, args []string) bdRun {
+	if fail := r.check(); fail != nil {
+		return bdRun{fail: fail}
 	}
 	// Only a command that writes can leave a change behind.
 	change := ""
@@ -129,25 +136,28 @@ func (r *runner) container(args []string) ([]byte, *bdFailure) {
 		change = "; a change may have been made"
 	}
 	const late = "bd did not answer in time"
-	if !time.Now().Before(r.workEnd) {
-		return nil, &bdFailure{msg: late, missing: true}
+	if !time.Now().Before(end) {
+		return bdRun{cut: true, fail: &bdFailure{msg: late, missing: true}}
 	}
-	ctx, cancel := context.WithDeadline(context.Background(), r.workEnd)
+	ctx, cancel := context.WithDeadline(context.Background(), end)
 	defer cancel()
 	name := containerName(r.s.name)
-	stdout, stderr, started, err := podman(ctx, r.podman, containerArgs(r.s, r.s.dir, plain, name, false, args))
+	stdout, stderr, started, err := podman(ctx, r.podman, containerArgs(r.s, r.s.dir, sh, name, false, args))
+	res := bdRun{stdout: stdout.buf.Bytes(), stderr: stderr.buf.Bytes()}
 	var exit *exec.ExitError
 	exited := errors.As(err, &exit)
 	var msg string
 	switch {
 	case ctx.Err() != nil:
-		msg = late
+		res.cut, msg = true, late
 	case !started:
-		return nil, &bdFailure{msg: oneLine("podman did not run: " + err.Error()), missing: true}
+		res.fail = &bdFailure{msg: oneLine("podman did not run: " + err.Error()), missing: true}
+		return res
 	case stdout.over:
 		msg = "podman failed: bd answered more than 64 MiB"
 	case exited && exit.ExitCode() > 0 && exit.ExitCode() < 125:
-		return nil, &bdFailure{msg: oneLine(failureText(stderr.buf.String(), stdout.buf.Bytes()))}
+		res.exited, res.fail = true, &bdFailure{msg: oneLine(failureText(stderr.buf.String(), stdout.buf.Bytes()))}
+		return res
 	case err != nil:
 		// podman's own codes, podman killed, or its output held open.
 		said := stderr.buf.String()
@@ -157,30 +167,35 @@ func (r *runner) container(args []string) ([]byte, *bdFailure) {
 		msg = "podman failed: " + oneLine(said)
 	default:
 		r.changed = r.changed || writes(args)
-		return stdout.buf.Bytes(), nil
+		return res
 	}
 	// Ending podman, or losing it, does not end its container.
-	msg += change
+	res.why = msg
 	if !r.remove(name) {
-		msg += "; the container " + name + " could not be removed"
+		res.left = "; the container " + name + " could not be removed"
 	}
-	return nil, &bdFailure{msg: msg, missing: true}
+	res.fail = &bdFailure{msg: msg + change + res.left, missing: true}
+	return res
 }
 
-// writes reports that the bd command of args, which start with --json, can change the database.
+// writes reports that the bd command of args can change the database.
 func writes(args []string) bool {
 	switch args[1] {
-	case "show", "list":
+	case "show", "list", "dolt": // of dolt, only "remote list" is asked with --json
 		return false
 	case "comments":
 		return args[2] == "add"
 	}
-	return true
+	return args[0] == "--json"
 }
 
-// remove ends and removes the container name at once, and says whether it did.
+// remove ends and removes the container name at once, and says whether it did. The removals of one request share their
+// time; one that comes after it is used up still has a quarter of it, so that it is at least asked for.
 func (r *runner) remove(name string) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), limits.remove)
+	share := max(r.removeLeft, limits.remove/4)
+	start := time.Now()
+	defer func() { r.removeLeft -= time.Since(start) }()
+	ctx, cancel := context.WithTimeout(context.Background(), share)
 	defer cancel()
 	_, _, _, err := podman(ctx, r.podman, []string{"rm", "-f", "-t", "0", name})
 	return err == nil && ctx.Err() == nil
