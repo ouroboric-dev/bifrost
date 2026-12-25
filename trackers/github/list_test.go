@@ -11,6 +11,7 @@ import (
 
 	"github.com/ouroboric-dev/bifrost/trackers/github/internal/fakegithub"
 	"github.com/ouroboric-dev/gungnir"
+	"github.com/ouroboric-dev/gungnir/schema"
 )
 
 func doList(url string, states, mapped []string) gungnir.TrackerAnswer {
@@ -124,4 +125,30 @@ func TestList(t *testing.T) {
 			t.Errorf("got %+v", ans)
 		}
 	})
+}
+
+// An error answer holds no left_out: the protocol refuses one that does, and ygg then loses the error.
+func TestListThatFailsHoldsNoLeftOut(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("page") == "2" {
+			_, _ = w.Write([]byte(`{"not":"a list"}`))
+			return
+		}
+		w.Header().Set("Link", "<"+srv.URL+r.URL.Path+"?page=2>; rel=\"next\"")
+		_, _ = w.Write([]byte(`[{"number":1,"node_id":"n","title":"t","state":"open","html_url":"https://example.test/1",` +
+			`"labels":[{"name":"ygg:ready"},{"name":"ygg:ready2"}]}]`))
+	}))
+	defer srv.Close()
+	ans := doList(srv.URL, []string{"open"}, []string{"open", "ygg:ready", "ygg:ready2"})
+	if ans.Error == nil || ans.LeftOut != 0 {
+		t.Errorf("error %+v, left_out %d", ans.Error, ans.LeftOut)
+	}
+	b, err := Encode(ans)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := schema.ValidateTrackerAnswer(b); err != nil {
+		t.Errorf("%s: %v", b, err)
+	}
 }
