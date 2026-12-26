@@ -132,18 +132,45 @@ func (r *runner) agent() *bdFailure {
 	return nil
 }
 
-// What bd 1.4.2 says to a pull, of a git repository that holds no tracker data, of one with no commit, and of a tracker
-// whose history is not this database's.
+// The line that bd 1.4.2 begins its failure of a pull with: of a git repository that holds no tracker data, of one with
+// no commit, and of a tracker whose history is not this database's. Each is a whole line, since what a server says of
+// itself lands in bd's error too.
 const (
-	saidNoData   = "fetch failed: no branches found in remote 'origin'"
-	saidNoCommit = "git remote has no branches: "
-	saidDiverged = "no common ancestor"
+	saidNoData   = "Error: fetch from origin/main: Error 1105: fetch failed: no branches found in remote 'origin'"
+	saidDiverged = "Error: merge origin/main: Error 1105: no common ancestor"
 )
+
+var saidNoCommit = regexp.MustCompile(`^Error: fetch from origin/main: Error 1105: git remote has no branches: ` +
+	`cannot push to "[^"]*"; initialize the repository with an initial branch/commit first$`)
+
+// errorLine is the first line of bd's own that says what failed: nothing that a server said can come before it.
+func errorLine(stderr []byte) string {
+	for _, l := range strings.Split(string(stderr), "\n") {
+		if l = strings.TrimSpace(l); strings.HasPrefix(l, "Error:") {
+			return l
+		}
+	}
+	return ""
+}
+
+// notice keeps the lines in which bd says what it merged by itself, cleaned.
+func (r *runner) notice(said string) {
+	for _, l := range strings.Split(said, "\n") {
+		if l = strings.TrimSpace(l); strings.HasPrefix(l, "Notice:") {
+			r.notices = append(r.notices, oneLine(scrub(l)))
+		}
+	}
+}
 
 // fetch is bd dolt pull.
 func (r *runner) fetch() *bdFailure {
 	res := r.exec(r.deadline(r.pullShare), syncing, []string{"dolt", "pull"})
 	why, said := outcome("pull", res)
+	r.notice(said)
+	var failed string // bd's own line, when bd ran to its end
+	if res.exited {
+		failed = errorLine(res.stderr)
+	}
 	switch {
 	case why == "":
 		// A record that cannot be written makes the next read pull again, which is the safe side.
@@ -153,16 +180,20 @@ func (r *runner) fetch() *bdFailure {
 		return &bdFailure{msg: oneLine("this machine's copy and the tracker's disagree, so a person must decide" + nothing + ": " + why)}
 	case res.cut:
 		return &bdFailure{msg: "the pull did not end in time" + res.left + nothing}
-	case res.exited && strings.Contains(said, saidNoData):
+	case failed == saidNoData:
 		return &bdFailure{
-			msg:   "the pull failed: the remote holds no tracker data; bifrost-beads sync --first sends this database to it" + res.left + nothing,
+			msg: "the pull failed: the remote holds no tracker data; if this tracker is new, bifrost-beads sync --first " +
+				"sends it; if not, check the setting remote" + res.left + nothing,
 			empty: true,
 		}
-	case res.exited && strings.Contains(said, saidNoCommit):
+	case saidNoCommit.MatchString(failed):
 		return &bdFailure{msg: "the pull failed: the remote is a Git repository with no commit; make its first commit, " +
 			"such as a README.md, then run bifrost-beads sync --first" + res.left + nothing}
+	case failed == saidDiverged:
+		return &bdFailure{msg: "the remote holds another tracker, so nothing was pushed; move this folder's .beads away and " +
+			"run bifrost-beads bootstrap" + res.left + nothing}
 	}
-	return &bdFailure{msg: "the pull failed: " + why + res.left + nothing, diverged: res.exited && strings.Contains(said, saidDiverged)}
+	return &bdFailure{msg: "the pull failed: " + why + res.left + nothing}
 }
 
 // push sends what is marked and returns why it did not, or "".
@@ -179,7 +210,8 @@ func (r *runner) push() string {
 		return oneLine("the push did not start: " + err.Error())
 	}
 	res := r.exec(r.deadline(r.pushShare), syncing, []string{"dolt", "push"})
-	why, _ := outcome("push", res)
+	why, said := outcome("push", res)
+	r.notice(said)
 	switch {
 	case why == "":
 		// What cannot be removed or written here is done again by a later sync.

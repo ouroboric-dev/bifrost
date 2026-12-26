@@ -864,9 +864,10 @@ const (
 
 func TestScriptSyncFirst(t *testing.T) {
 	const (
-		noData   = "the pull failed: the remote holds no tracker data; bifrost-beads sync --first sends this database to it"
+		noData   = "the pull failed: the remote holds no tracker data; if this tracker is new, bifrost-beads sync --first sends it; if not, check the setting remote"
 		noCommit = "the pull failed: the remote is a Git repository with no commit; make its first commit, such as a README.md, then run bifrost-beads sync --first"
-		holds    = "the remote already holds a tracker, so nothing was pushed; use bifrost-beads sync, or bifrost-beads bootstrap for a new copy"
+		holds    = "the remote already holds a tracker, so nothing was pushed; use bifrost-beads sync"
+		another  = "the remote holds another tracker, so nothing was pushed; move this folder's .beads away and run bifrost-beads bootstrap"
 	)
 	w := newWorld(t)
 	pushed := func(t *testing.T) bool {
@@ -904,11 +905,53 @@ func TestScriptSyncFirst(t *testing.T) {
 	pulls(0, "")
 	fails(t, holds, "--first")
 	pulls(1, saysDiverged)
-	fails(t, holds, "--first")
+	fails(t, another, "--first")
+	fails(t, another)
 	pulls(1, "Error: the remote hung up")
 	fails(t, "the pull failed: the remote hung up", "--first")
 	pulls(1, "Error: merge conflict in issues")
 	fails(t, "this machine's copy and the tracker's disagree, so a person must decide: merge conflict in issues", "--first")
+
+	// Only a whole line of bd's own says that a remote is empty: a server's error text with the same words does not.
+	for name, say := range map[string]string{
+		"after its own words":  "Error: fetch from origin/main: Error 1105: fatal: fetch failed: no branches found in remote 'origin'",
+		"a line of the server": "Error: fetch from origin/main: Error 1105: fatal: the server says\n" + saysNoData,
+		"more after it":        saysNoData + " (says the server)",
+		"no commit, in a line": "Error: fetch from origin/main: Error 1105: fatal: git remote has no branches: cannot push",
+	} {
+		pulls(1, say)
+		code, _, errb := sync("--first")
+		if code != 1 || !strings.HasPrefix(errb, "not synced: the pull failed: fetch from ") || pushed(t) {
+			t.Errorf("%s: code %d, err %q", name, code, errb)
+		}
+	}
+
+	// The push of --first is marked before it starts, and the one who lost a race is told to run it again.
+	_ = os.Remove(w.state + "/sending")
+	_ = os.Remove(w.state + "/not-sent")
+	w.db(t, map[string]any{"pull": map[string]any{"code": 1, "say": saysNoData}, "push": map[string]any{"code": 1, "say": "Error: the remote hung up"}})
+	code, _, errb = sync("--first")
+	if want := "not synced: the push failed: the remote hung up; run bifrost-beads sync --first again\n"; code != 1 || errb != want {
+		t.Errorf("code %d, err %q, want %q", code, errb, want)
+	}
+	if !w.has("sending") && !w.has("not-sent") {
+		t.Error("no mark after a push that failed")
+	}
+	w.runs(t)
+
+	// What bd merged by itself is shown, cleaned, when the sync succeeds and when it does not.
+	const notice = "Notice: auto-merged issue x\x1b[31m; see /home/ada/notes"
+	const shown = "Notice: auto-merged issue x [31m; see [path]\n"
+	w.db(t, map[string]any{"pull": map[string]any{"say": notice + "\nPull complete."}, "push": map[string]any{}})
+	if code, out, errb = sync(); code != 0 || out != "" || errb != shown {
+		t.Errorf("code %d, out %q, err %q", code, out, errb)
+	}
+	w.db(t, map[string]any{"push": map[string]any{"code": 1, "say": "Error: the remote hung up"}})
+	if code, _, errb = sync(); code != 1 || errb != shown+"not synced: the push failed: the remote hung up\n" {
+		t.Errorf("code %d, err %q", code, errb)
+	}
+	w.db(t, map[string]any{"pull": map[string]any{}, "push": map[string]any{}})
+	w.runs(t)
 
 	// The same checks as sync: another remote stops it before any pull.
 	w.db(t, map[string]any{"pull": map[string]any{"code": 1, "say": saysNoData}, "remotes": []any{}})

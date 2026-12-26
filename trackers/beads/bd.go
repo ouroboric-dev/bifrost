@@ -28,8 +28,7 @@ const (
 type bdFailure struct {
 	msg     string
 	missing bool
-	// What a pull found on a remote where it failed: nothing of a tracker, or one that is not this database's history.
-	empty, diverged bool
+	empty   bool // a pull found a remote with no tracker data
 }
 
 // classify says which error kind a failure is: not_found only for a call that named a key.
@@ -93,11 +92,13 @@ type runner struct {
 
 	stop context.Context // ends what runs when it is done; nil is never
 
-	state  *state // of an entry that syncs
-	wrote  bool   // a command that writes was started
-	stuck  bool   // a container could not be removed, and may write still
-	why    string // why what is marked was not sent, where a sync of this request failed
-	synced bool   // this request pushed, and that succeeded
+	state *state // of an entry that syncs
+	wrote bool   // a command that writes was started
+
+	notices []string // what bd said that it merged by itself
+	stuck   bool     // a container could not be removed, and may write still
+	why     string   // why what is marked was not sent, where a sync of this request failed
+	synced  bool     // this request pushed, and that succeeded
 }
 
 func newRunner(scope string, s settings) *runner {

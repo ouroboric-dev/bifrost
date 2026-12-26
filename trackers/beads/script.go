@@ -473,12 +473,23 @@ func (c *command) pullAndPush() (int, error) {
 	fail := r.fetch()
 	switch {
 	// Only the person who says --first decides that a remote with nothing on it is to be filled.
-	case c.first && (fail == nil || fail.diverged):
-		why = "the remote already holds a tracker, so nothing was pushed; use bifrost-beads sync, or bifrost-beads bootstrap for a new copy"
-	case c.first && fail.empty, fail == nil:
+	case c.first && fail == nil:
+		why = "the remote already holds a tracker, so nothing was pushed; use bifrost-beads sync"
+	case c.first && fail.empty:
+		// Marked first: a push that fails, or is stopped, leaves the change known as not sent.
+		if err := r.state.mark(); err != nil {
+			return 0, fmt.Errorf("the mark cannot be made: %w", err)
+		}
+		if why = r.push(); why != "" {
+			why += "; run bifrost-beads sync --first again"
+		}
+	case fail == nil:
 		why = r.push()
 	default:
 		why = strings.Replace(fail.msg, nothing, "", 1)
+	}
+	for _, line := range r.notices {
+		_, _ = fmt.Fprintln(c.stderr, line)
 	}
 	switch {
 	case why == "":
