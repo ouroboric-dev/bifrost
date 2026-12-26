@@ -37,7 +37,15 @@ func writeDB(dir string, db fakeDB) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, ".beads", "fakebd.json"), data, 0o600)
+	if err := os.WriteFile(filepath.Join(dir, ".beads", "fakebd.json"), data, 0o600); err != nil {
+		return err
+	}
+	// metadata.json, as bd itself would write it: a sync refuses a folder without one.
+	meta := filepath.Join(dir, ".beads", "metadata.json")
+	if _, err := os.Stat(meta); os.IsNotExist(err) {
+		return os.WriteFile(meta, []byte(`{"database":"dolt","backend":"dolt","dolt_mode":"embedded","dolt_database":"beads"}`), 0o600)
+	}
+	return nil
 }
 
 // beadsStages is the status the setup seeds for each stage.
