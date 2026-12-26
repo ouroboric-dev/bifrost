@@ -28,6 +28,8 @@ const (
 type bdFailure struct {
 	msg     string
 	missing bool
+	// What a pull found on a remote where it failed: nothing of a tracker, or one that is not this database's history.
+	empty, diverged bool
 }
 
 // classify says which error kind a failure is: not_found only for a call that named a key.

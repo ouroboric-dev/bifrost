@@ -132,6 +132,14 @@ func (r *runner) agent() *bdFailure {
 	return nil
 }
 
+// What bd 1.4.2 says to a pull, of a git repository that holds no tracker data, of one with no commit, and of a tracker
+// whose history is not this database's.
+const (
+	saidNoData   = "fetch failed: no branches found in remote 'origin'"
+	saidNoCommit = "git remote has no branches: "
+	saidDiverged = "no common ancestor"
+)
+
 // fetch is bd dolt pull.
 func (r *runner) fetch() *bdFailure {
 	res := r.exec(r.deadline(r.pullShare), syncing, []string{"dolt", "pull"})
@@ -145,8 +153,16 @@ func (r *runner) fetch() *bdFailure {
 		return &bdFailure{msg: oneLine("this machine's copy and the tracker's disagree, so a person must decide" + nothing + ": " + why)}
 	case res.cut:
 		return &bdFailure{msg: "the pull did not end in time" + res.left + nothing}
+	case res.exited && strings.Contains(said, saidNoData):
+		return &bdFailure{
+			msg:   "the pull failed: the remote holds no tracker data; bifrost-beads sync --first sends this database to it" + res.left + nothing,
+			empty: true,
+		}
+	case res.exited && strings.Contains(said, saidNoCommit):
+		return &bdFailure{msg: "the pull failed: the remote is a Git repository with no commit; make its first commit, " +
+			"such as a README.md, then run bifrost-beads sync --first" + res.left + nothing}
 	}
-	return &bdFailure{msg: "the pull failed: " + why + res.left + nothing}
+	return &bdFailure{msg: "the pull failed: " + why + res.left + nothing, diverged: res.exited && strings.Contains(said, saidDiverged)}
 }
 
 // push sends what is marked and returns why it did not, or "".

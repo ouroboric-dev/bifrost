@@ -853,3 +853,84 @@ func TestTheCompanysCommandLines(t *testing.T) {
 	}
 	ok(t, "bootstrap")
 }
+
+// What bd 1.4.2 says to a pull of a remote that holds no tracker data, of a git repository with no commit, and of a
+// remote whose tracker is not the history of this database.
+const (
+	saysNoData   = "Error: fetch from origin/main: Error 1105: fetch failed: no branches found in remote 'origin'"
+	saysNoCommit = `Error: fetch from origin/main: Error 1105: git remote has no branches: cannot push to "ssh://git@example.org/t.git"; initialize the repository with an initial branch/commit first`
+	saysDiverged = "Error: merge origin/main: Error 1105: no common ancestor\n\nLocal and remote Dolt histories have diverged."
+)
+
+func TestScriptSyncFirst(t *testing.T) {
+	const (
+		noData   = "the pull failed: the remote holds no tracker data; bifrost-beads sync --first sends this database to it"
+		noCommit = "the pull failed: the remote is a Git repository with no commit; make its first commit, such as a README.md, then run bifrost-beads sync --first"
+		holds    = "the remote already holds a tracker, so nothing was pushed; use bifrost-beads sync, or bifrost-beads bootstrap for a new copy"
+	)
+	w := newWorld(t)
+	pushed := func(t *testing.T) bool {
+		t.Helper()
+		return slices.ContainsFunc(w.runs(t), func(run []string) bool { return bdArgs(run) == "dolt push" })
+	}
+	pulls := func(code int, say string) {
+		w.db(t, map[string]any{"pull": map[string]any{"code": code, "say": say}})
+	}
+	sync := func(rest ...string) (int, string, string) { return script(w.args("sync", rest...), "") }
+	fails := func(t *testing.T, line string, rest ...string) {
+		t.Helper()
+		code, out, errb := sync(rest...)
+		if code != 1 || out != "" || errb != "not synced: "+line+"\n" {
+			t.Errorf("code %d, out %q, err %q\nwant %q", code, out, errb, line)
+		}
+		if pushed(t) {
+			t.Error("pushed")
+		}
+	}
+
+	// A plain sync never decides that a remote is empty.
+	pulls(1, saysNoData)
+	fails(t, noData)
+	pulls(1, saysNoCommit)
+	fails(t, noCommit)
+	fails(t, noCommit, "--first")
+
+	// With --first, only that answer of the pull leads to a push.
+	pulls(1, saysNoData)
+	code, out, errb := sync("--first")
+	if code != 0 || out != "" || errb != "" || !pushed(t) || !w.has("last-sync") || w.has("not-sent") {
+		t.Errorf("code %d, out %q, err %q", code, out, errb)
+	}
+	pulls(0, "")
+	fails(t, holds, "--first")
+	pulls(1, saysDiverged)
+	fails(t, holds, "--first")
+	pulls(1, "Error: the remote hung up")
+	fails(t, "the pull failed: the remote hung up", "--first")
+	pulls(1, "Error: merge conflict in issues")
+	fails(t, "this machine's copy and the tracker's disagree, so a person must decide: merge conflict in issues", "--first")
+
+	// The same checks as sync: another remote stops it before any pull.
+	w.db(t, map[string]any{"pull": map[string]any{"code": 1, "say": saysNoData}, "remotes": []any{}})
+	code, _, errb = sync("--first")
+	if code != 125 || errb != "bifrost-beads: the database's remote is not the one that the setting remote names\n" || pushed(t) {
+		t.Errorf("code %d, err %q", code, errb)
+	}
+	// The host way takes the same command.
+	if err := os.Symlink(w.dir+"/inside-bd", w.dir+"/bd"); err != nil {
+		t.Fatal(err)
+	}
+	w.db(t, map[string]any{"pull": map[string]any{"code": 1, "say": saysNoData}, "remotes": []any{map[string]string{"name": "origin", "url": testRemote}}})
+	host := []string{"sync", "--scope", w.scope, "--set", "run=host", "--set", "sync=yes", "--set", "remote=" + testRemote}
+	for _, first := range []bool{false, true} {
+		args, want := host, "not synced: "+noData+"\n"
+		if first {
+			args, want = append(args, "--first"), ""
+		}
+		if _, _, errb := script(args, ""); errb != want {
+			t.Errorf("first %v: err %q, want %q", first, errb, want)
+		}
+	}
+
+	w.oneRefusal(t, w.args("status", "--first"), "flag provided but not defined: -first")
+}
