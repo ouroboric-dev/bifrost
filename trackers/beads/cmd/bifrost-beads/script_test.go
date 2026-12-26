@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 	"testing"
 	"testing/iotest"
 	"time"
+	"unsafe"
 
 	"github.com/ouroboric-dev/bifrost/trackers/beads"
 )
@@ -1080,5 +1082,110 @@ func TestScriptTellsARefusalFromAFailure(t *testing.T) {
 	write(t, w.dir+"/fail-run", "125\nError: the engine did not start it")
 	if code, _, errb := script(list, ""); code != 125 || strings.HasPrefix(errb, "bifrost-beads: ") {
 		t.Errorf("podman's own failure: code %d, err %q", code, errb)
+	}
+}
+
+// removals is how often a container was asked to be removed.
+func (w *world) removals(t *testing.T) int {
+	t.Helper()
+	data, err := os.ReadFile(w.dir + "/calls.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Count(string(data), `["rm","-f","-t","0","oj-bd-`)
+}
+
+// At the limit only podman is ended, and the container is removed after that: one that was just starting would else
+// outlive the removal.
+func TestScriptBdLimitRemovesAfterPodmanEnded(t *testing.T) {
+	for name, tc := range map[string]struct {
+		none     string
+		removals int
+	}{"the container is there": {"0", 1}, "no container yet at the first look": {"1", 2}} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			write(t, w.dir+"/wait-run", "20s")
+			write(t, w.dir+"/rm-none", tc.none)
+			start := time.Now()
+			code, _, errb := script(w.args("bd", "--limit", "1", "--", "list"), "")
+			took := time.Since(start)
+			if code != 124 || strings.Count(errb, "\n") != 1 {
+				t.Errorf("code %d, err %q", code, errb)
+			}
+			if _, err := os.Stat(w.dir + "/rm-while-running"); err == nil {
+				t.Error("the container was removed while podman still ran")
+			}
+			if got := w.removals(t); got != tc.removals {
+				t.Errorf("%d removals, want %d", got, tc.removals)
+			}
+			if tc.removals > 1 && took < 1400*time.Millisecond {
+				t.Errorf("the second look came after %s in all", took)
+			}
+		})
+	}
+}
+
+// A group of its own would put bd behind the terminal, where it cannot read what a person types.
+func TestScriptBdLimitOnTheHostAndTheTerminal(t *testing.T) {
+	w := newWorld(t)
+	write(t, w.dir+"/bd", "#!/bin/sh\nread -r a b c d group rest </proc/$$/stat\necho \"$group\"\n")
+	if err := os.Chmod(w.dir+"/bd", 0o700); err != nil { //nolint:gosec // a test script
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", w.dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	group := func(t *testing.T, in io.Reader) string {
+		t.Helper()
+		var out, errb bytes.Buffer
+		code := beads.Script([]string{"bd", "--scope", w.scope, "--limit", "30", "--", "create", "-"}, in, &out, &errb)
+		if code != 0 {
+			t.Fatalf("code %d, %q", code, errb.String())
+		}
+		return strings.TrimSpace(out.String())
+	}
+	ours := strconv.Itoa(syscall.Getpgrp())
+	if got := group(t, strings.NewReader("")); got == ours {
+		t.Errorf("with no terminal bd is in our group %s, so the limit could not end what it starts", got)
+	}
+	if got := group(t, terminal(t)); got != ours {
+		t.Errorf("with a terminal bd is in the group %s, not ours %s", got, ours)
+	}
+}
+
+// terminal is the far end of a new pseudo-terminal, with the end of input already typed.
+func terminal(t *testing.T) *os.File {
+	t.Helper()
+	near, err := os.OpenFile("/dev/ptmx", os.O_RDWR|syscall.O_NOCTTY, 0)
+	if err != nil {
+		t.Skip("no pseudo-terminal here:", err)
+	}
+	t.Cleanup(func() { _ = near.Close() })
+	var unlock, number int32
+	for _, call := range []struct {
+		request uintptr
+		value   *int32
+	}{{syscall.TIOCSPTLCK, &unlock}, {syscall.TIOCGPTN, &number}} {
+		if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, near.Fd(), call.request, uintptr(unsafe.Pointer(call.value))); errno != 0 { //nolint:gosec // the ioctls of a pseudo-terminal
+			t.Skip("no pseudo-terminal here:", errno)
+		}
+	}
+	far, err := os.OpenFile("/dev/pts/"+strconv.Itoa(int(number)), os.O_RDWR|syscall.O_NOCTTY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = far.Close() })
+	if _, err := near.WriteString("\x04"); err != nil {
+		t.Fatal(err)
+	}
+	return far
+}
+
+func TestScriptBdLimitOfMoreThanADay(t *testing.T) {
+	w := newWorld(t)
+	if code, _, errb := script(w.args("bd", "--limit", "86400", "--", "--json", "list"), ""); code != 0 {
+		t.Errorf("a day: code %d, err %q", code, errb)
+	}
+	w.runs(t)
+	for _, limit := range []string{"86401", "9999999999"} {
+		w.oneRefusal(t, w.args("bd", "--limit", limit, "--", "list"), "--limit takes a number of seconds, at most a day (86400)")
 	}
 }

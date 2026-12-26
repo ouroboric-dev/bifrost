@@ -215,11 +215,17 @@ func writes(args []string) bool {
 // remove ends and removes the container name at once, and says whether it did. The removals of one request share their
 // time; one that comes after it is used up still has a quarter of it, so that it is at least asked for.
 func (r *runner) remove(name string) bool {
+	_, ok := r.removeFound(name)
+	return ok
+}
+
+// removeFound is remove, and says whether there was a container to remove: podman then prints its name.
+func (r *runner) removeFound(name string) (found, ok bool) {
 	share := max(r.removeLeft, limits.remove/4)
 	start := time.Now()
 	defer func() { r.removeLeft -= time.Since(start) }()
 	ctx, cancel := context.WithTimeout(context.Background(), share)
 	defer cancel()
-	_, _, _, err := podman(ctx, r.podman, []string{"rm", "-f", "-t", "0", name})
-	return err == nil && ctx.Err() == nil
+	out, _, _, err := podman(ctx, r.podman, []string{"rm", "-f", "-t", "0", name})
+	return strings.TrimSpace(out.buf.String()) != "", err == nil && ctx.Err() == nil
 }

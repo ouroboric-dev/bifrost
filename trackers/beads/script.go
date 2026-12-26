@@ -21,6 +21,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unsafe"
 )
 
 // StepLimit is how long a pull and a push of the command sync have, each; tests shorten it.
@@ -30,8 +31,15 @@ var StepLimit = time.Minute
 // socket, and a program that is killed cannot remove it. Tests shorten it.
 var BootstrapLimit = 10 * time.Minute
 
+// secondLook is how long after a removal that found no container the program looks once more: the engine may still make
+// the container of a podman that is gone.
+const secondLook = time.Second
+
+// longestLimit is the longest --limit of bd, a day.
+const longestLimit = 24 * 60 * 60
+
 // ScriptInterface is the number that "bifrost-beads version" prints. It goes up when a script would need a newer
-// program.
+// program, or when a check of a sync gets stricter.
 const ScriptInterface = 1
 
 // The exit codes of the program's own. bd's own pass through, and podman's 125 to 127 for a container that failed.
@@ -150,6 +158,9 @@ func parseCommand(args []string) (*command, error) {
 	c.wait = time.Duration(wait) * time.Second
 	if limit < 0 {
 		return nil, errors.New("--limit takes a number of seconds")
+	}
+	if limit > longestLimit {
+		return nil, fmt.Errorf("--limit takes a number of seconds, at most a day (%d)", longestLimit)
 	}
 	c.cutoff = time.Duration(limit) * time.Second
 	c.limit = limit
@@ -591,19 +602,19 @@ func (c *command) pass(sh shape) (int, error) {
 	}
 	cmd.Stdout, cmd.Stderr = c.stdout, c.stderr
 	var end func()
-	if c.cutoff > 0 && name == "" {
-		// A group of its own, so that the limit ends what bd started too.
+	if c.cutoff > 0 && name == "" && !isTerminal(c.stdin) {
+		// A group of its own, so that the limit ends what bd started too. Not at a terminal: a group behind it cannot
+		// read what a person types.
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	}
-	removed := true
 	if c.cutoff > 0 {
+		// Only the program that runs is ended here. A container is removed below, once that program is gone: it starts
+		// nothing more then, and one that was just starting cannot outlive the removal.
 		end = func() {
-			if name == "" {
+			if cmd.SysProcAttr != nil {
 				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 				return
 			}
-			// Ending podman does not end its container.
-			removed = r.remove(name)
 			_ = cmd.Process.Kill()
 		}
 	}
@@ -613,8 +624,13 @@ func (c *command) pass(sh shape) (int, error) {
 	// The engine may have ended the container before this program did: the time says that it was the limit.
 	cut := c.cutoff > 0 && (code != 0 || err != nil) && time.Since(began) >= c.cutoff
 	// Ending podman by a signal does not end its container.
-	if signalled && !cut && name != "" {
-		removed = r.remove(name)
+	removed := true
+	if (signalled || cut) && name != "" {
+		var found bool
+		if found, removed = r.removeFound(name); removed && !found {
+			time.Sleep(secondLook)
+			_, removed = r.removeFound(name)
+		}
 	}
 	if !removed {
 		_, _ = fmt.Fprintf(c.stderr, "bifrost-beads: the container %s could not be removed\n", name)
@@ -625,6 +641,17 @@ func (c *command) pass(sh shape) (int, error) {
 		return limitCode, nil
 	}
 	return code, err
+}
+
+// isTerminal says that r is a terminal: the file answers the question for its settings.
+func isTerminal(r io.Reader) bool {
+	f, ok := r.(*os.File)
+	if !ok {
+		return false
+	}
+	var settings syscall.Termios
+	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), syscall.TCGETS, uintptr(unsafe.Pointer(&settings))) //nolint:gosec // the ioctl that asks
+	return errno == 0
 }
 
 // follow runs cmd to its end, and calls end after the time limit, where there is one. The program lives through a signal

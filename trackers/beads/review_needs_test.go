@@ -106,3 +106,15 @@ func TestAMessageShowsNoControlCharacterOfAName(t *testing.T) {
 		"the git cache of the database is not as git writes it: "+dir+"a?[31m?b?c; a person can remove the folder "+cacheDir+
 			", and bd makes it again"+nothing)
 }
+
+func TestAFileInPlaceOfTheGitCache(t *testing.T) {
+	w := newSyncWorld(t)
+	w.cache(t)
+	if err := os.RemoveAll(filepath.Join(w.scope, cacheDir)); err != nil {
+		t.Fatal(err)
+	}
+	tell(t, filepath.Join(w.scope, filepath.Dir(cacheDir)), filepath.Base(cacheDir), "x")
+	wantRefusal(t, w.ask(t, moveReq("", "closed")), gungnir.TrackerErrorUnreachable,
+		"the git cache of the database is not as git writes it: "+cacheDir+"; a person can remove the folder "+cacheDir+
+			", and bd makes it again"+nothing)
+}
