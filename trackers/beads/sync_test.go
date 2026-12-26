@@ -3,7 +3,6 @@
 package beads
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -631,14 +630,27 @@ func TestNoPushBesideAContainerThatIsLeft(t *testing.T) {
 	}
 }
 
-// checkRemote reads bd's own word "url" by its exact case: Go would otherwise match a struct field of another case
-// when the exact one is missing, and a remote whose only key is spelled differently must not count as the setting's.
-func TestCheckRemoteReadsTheExactCase(t *testing.T) {
-	var remotes []map[string]any
-	if err := json.Unmarshal([]byte(`[{"URL":"git+ssh://git@example.org/org/tracker.git"}]`), &remotes); err != nil {
-		t.Fatal(err)
+// The list of remotes is read strictly: one remote, origin, with both addresses the setting's, and each key once in
+// one spelling.
+func TestTheListOfRemotesIsReadStrictly(t *testing.T) {
+	const unread = "bd dolt remote list answered output this adapter cannot read"
+	one := func(name, url, sql, more string) string {
+		return `[{"name":"` + name + `","url":"` + url + `","sql_url":"` + sql + `","status":"ok"` + more + `}]`
 	}
-	if url, ok := remotes[0]["url"].(string); ok || url != "" {
-		t.Errorf("a key spelled URL was read as url: %q", url)
+	for name, tc := range map[string]struct{ list, why string }{
+		"another name":          {one("upstream", testRemote, testRemote, ""), notNamed},
+		"another address, SQL":  {one("origin", testRemote, "file:///data/x", ""), notNamed},
+		"no address, SQL":       {`[{"name":"origin","url":"` + testRemote + `"}]`, notNamed},
+		"url in another case":   {`[{"name":"origin","URL":"` + testRemote + `","sql_url":"` + testRemote + `"}]`, unread},
+		"a key twice":           {one("origin", "file:///data/x", testRemote, `,"url":"`+testRemote+`"`), unread},
+		"a key in two cases":    {one("origin", testRemote, testRemote, `,"URL":"file:///data/x"`), unread},
+		"a second list follows": {one("origin", testRemote, testRemote, "") + " []", unread},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newSyncWorld(t)
+			w.db(t, func(db *fakeDB) { db.RemoteList = tc.list })
+			wantRefusal(t, w.ask(t, moveReq("", "closed")), gungnir.TrackerErrorUnreachable, tc.why+nothing)
+			wantSteps(t, w.steps(t), "plain: --json dolt remote list")
+		})
 	}
 }

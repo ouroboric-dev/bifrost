@@ -4,7 +4,6 @@ package beads
 
 import (
 	"context"
-	"encoding/json"
 	"regexp"
 	"slices"
 	"strings"
@@ -111,6 +110,10 @@ func (r *runner) push() string {
 	if why := r.checkCache(); why != "" {
 		return why
 	}
+	// bd was asked before the pull; its own file of the remotes is read again.
+	if why := r.checkState(); why != "" {
+		return why
+	}
 	if err := r.state.sending(); err != nil {
 		return oneLine("the push did not start: " + err.Error())
 	}
@@ -137,18 +140,27 @@ func (r *runner) checkRemote() *bdFailure {
 	if res.fail != nil {
 		return &bdFailure{msg: oneLine("the database's remotes cannot be asked: " + scrub(res.fail.msg))}
 	}
-	// A map, not a struct: Go matches a struct field to a JSON key of another case when the exact one is missing, and
-	// the key here is bd's own word, never one this adapter should read loosely.
-	var remotes []map[string]any
-	if json.Unmarshal(res.stdout, &remotes) != nil {
-		return &bdFailure{msg: "bd dolt remote list answered output this adapter cannot read"}
+	v, err := decodeOnce(res.stdout)
+	remotes, isList := v.([]any)
+	unread := &bdFailure{msg: "bd dolt remote list answered output this adapter cannot read"}
+	if err != nil || !isList {
+		return unread
 	}
+	for _, remote := range remotes {
+		if !exactKeys(remote, "name", "url", "sql_url", "status") {
+			return unread
+		}
+	}
+	const other = "the database's remote is not the one that the setting remote names"
 	if len(remotes) != 1 {
-		return &bdFailure{msg: "the database's remote is not the one that the setting remote names"}
+		return &bdFailure{msg: other}
 	}
-	url, _ := remotes[0]["url"].(string)
-	if url != r.s.remote {
-		return &bdFailure{msg: "the database's remote is not the one that the setting remote names"}
+	remote, _ := remotes[0].(map[string]any)
+	if remote["name"] != "origin" || remote["url"] != r.s.remote || remote["sql_url"] != r.s.remote {
+		return &bdFailure{msg: other}
+	}
+	if why := r.checkState(); why != "" {
+		return &bdFailure{msg: why}
 	}
 	return nil
 }

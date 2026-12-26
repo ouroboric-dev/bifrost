@@ -27,8 +27,9 @@ type comment struct {
 }
 
 type remote struct {
-	Name string `json:"name"`
-	URL  string `json:"url"`
+	Name   string `json:"name"`
+	URL    string `json:"url"`
+	SQLURL string `json:"sql_url"`
 }
 
 // step is how "dolt pull" or "dolt push" behaves: what it prints ("Pull complete." or "Push complete." when nothing is
@@ -59,11 +60,12 @@ type database struct {
 	RefuseComments bool     `json:"refuse_comments"`
 	Issues         []issue  `json:"issues"`
 
-	Remotes []remote          `json:"remotes,omitempty"`
-	Pull    step              `json:"pull,omitempty"`
-	Push    step              `json:"push,omitempty"`
-	Waits   map[string]string `json:"waits,omitempty"` // by command: how long it waits before it does anything
-	Sent    []issue           `json:"sent,omitempty"`  // the issues as the last good push found them
+	Remotes    []remote          `json:"remotes,omitempty"`
+	RemoteList string            `json:"remote_list,omitempty"`
+	Pull       step              `json:"pull,omitempty"`
+	Push       step              `json:"push,omitempty"`
+	Waits      map[string]string `json:"waits,omitempty"` // by command: how long it waits before it does anything
+	Sent       []issue           `json:"sent,omitempty"`  // the issues as the last good push found them
 }
 
 func main() {
@@ -166,7 +168,17 @@ func run(args []string) int {
 		}
 	}
 	if len(args) == 3 && args[0] == "dolt" && args[1] == "remote" && args[2] == "list" {
-		out, err := json.Marshal(append([]remote{}, db.Remotes...))
+		if db.RemoteList != "" {
+			fmt.Println(db.RemoteList)
+			return 0
+		}
+		listed := append([]remote{}, db.Remotes...)
+		for i := range listed {
+			if listed[i].SQLURL == "" {
+				listed[i].SQLURL = listed[i].URL
+			}
+		}
+		out, err := json.Marshal(listed)
 		if err != nil {
 			return fail(1, "Error: %v", err)
 		}

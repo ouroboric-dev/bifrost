@@ -53,11 +53,13 @@ type fakeDB struct {
 	RefuseComments bool        `json:"refuse_comments"`
 	Issues         []fakeIssue `json:"issues"`
 
-	Remotes []fakeRemote      `json:"remotes,omitempty"`
-	Pull    fakeStep          `json:"pull,omitempty"`
-	Push    fakeStep          `json:"push,omitempty"`
-	Waits   map[string]string `json:"waits,omitempty"`
-	Sent    []fakeIssue       `json:"sent,omitempty"`
+	Remotes []fakeRemote `json:"remotes,omitempty"`
+	// RemoteList is what "dolt remote list" prints as it stands, in place of Remotes.
+	RemoteList string            `json:"remote_list,omitempty"`
+	Pull       fakeStep          `json:"pull,omitempty"`
+	Push       fakeStep          `json:"push,omitempty"`
+	Waits      map[string]string `json:"waits,omitempty"`
+	Sent       []fakeIssue       `json:"sent,omitempty"`
 }
 
 type fakeCall struct {
@@ -95,7 +97,7 @@ func seedDB(t *testing.T, scope string, db fakeDB) {
 	// metadata.json, as bd itself would write it: a sync refuses a folder without one.
 	meta := filepath.Join(scope, ".beads", "metadata.json")
 	if _, err := os.Stat(meta); os.IsNotExist(err) {
-		if err := os.WriteFile(meta, []byte(`{"database":"data","backend":"dolt","dolt_mode":"embedded"}`), 0o600); err != nil {
+		if err := os.WriteFile(meta, []byte(`{"database":"dolt","backend":"dolt","dolt_mode":"embedded","dolt_database":"beads"}`), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
