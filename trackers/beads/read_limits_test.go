@@ -89,6 +89,9 @@ func TestAReadSyncsWithTheLockHeld(t *testing.T) {
 
 // A record that cannot be read is no record of a pull.
 func TestARecordThatCannotBeRead(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a file of any mode; TestTheAgeOfTheCopy has the records that hold no time")
+	}
 	w := readWorld(t)
 	w.pulled(t, time.Minute)
 	if err := os.Chmod(filepath.Join(w.stateDir(t), "last-pull"), 0); err != nil {
