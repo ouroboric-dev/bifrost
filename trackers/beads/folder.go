@@ -23,7 +23,7 @@ import (
 const maxBeadsFile = 64 << 10
 
 // notRead are the files of .beads that bd would read settings from and that a sync does not run with.
-var notRead = []string{".env", "redirect", "config.local.yaml", "config.json"}
+var notRead = []string{".env", ".git", "redirect", "config.local.yaml", "config.json"}
 
 // maxState is far above what Dolt writes in repo_state.json.
 const maxState = 1 << 20

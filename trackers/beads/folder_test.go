@@ -35,6 +35,7 @@ func TestTheFilesOfBeadsThatASyncRunsWith(t *testing.T) {
 		"redirect":           {"redirect", "../x\n", "is there"},
 		"local config":       {"config.local.yaml", "", "is there"},
 		"an old config":      {"config.json", "{}", "is there"},
+		"a .git beside them": {".git", "gitdir: x\n", "is there"},
 		"git-add":            {"config.yaml", "export.git-add: true\n", "sets export.git-add"},
 		"a nested key":       {"config.yaml", "export:\n  git-add: true\n", "sets export.git-add"},
 		"export on":          {"config.yaml", "export.auto: true\n", "sets export.auto"},

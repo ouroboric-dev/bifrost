@@ -48,7 +48,7 @@ Bifrost holds Ouroboric's adapters between Yggdrasil and outside systems, one pr
   | `name` | what a container's name starts with: lowercase letters, digits, `.`, `_` and `-`, a letter or digit first | `bifrost-beads` | with `container` |
   | `actor` | the name that `bd` records with a change | `agent` | with `container` |
   | `sync` | `yes` or `no` | `yes` with `container`, `no` with `host` | always |
-  | `remote` | the address of the one remote that a sync may reach, with no password | none | when the entry syncs; required with `container` |
+  | `remote` | the address of the one remote, named `origin`, that a sync may reach: with `://`, and with no password, white space, quote, `\` or `#` | none | when the entry syncs; required with `container` |
   | `pull_after` | how old the copy may be before a read pulls, such as `5m` | `5m` | when the entry syncs |
   | `socket` | the absolute path of the SSH agent's socket | none | when the entry syncs; required with `container` |
   | `fingerprint` | the fingerprint of the one key that the agent may hold, `SHA256:` first | none | when the entry syncs with `container`, where it is required |
@@ -60,11 +60,12 @@ Bifrost holds Ouroboric's adapters between Yggdrasil and outside systems, one pr
 - Before each pull and push, the adapter looks through the scope folder and does not sync when:
   - the git cache of the database (`git-remote-cache`) holds anything that git does not write there: a line of a `config` outside what git writes for the setting `remote`, a `config.worktree`, `commondir`, `alternates`, `remotes` or `branches` file, a link, or a second cache;
   - a link lies below `.beads`;
-  - `.beads` holds `.env`, `redirect`, `config.local.yaml` or `config.json`;
+  - `.beads` holds `.env`, `.git`, `redirect`, `config.local.yaml` or `config.json`;
   - `.beads/config.yaml` holds anything but comments, `sync.remote` equal to the setting `remote`, the settings `issue-prefix`, `actor`, `agent.profile`, `create.require-description`, `hierarchy.max-depth`, `output.title-length`, `list.limit`, `validation.on-create`, `validation.on-close`, `validation.on-sync`, `dolt.auto-commit`, `import.auto`, `prime.max-memories`, `prime.max-memory-chars`, `prime.disabled` and `memories.budget-chars` with a plain value, and `export.auto`, `export.git-add`, `backup.enabled`, `backup.git-push` and `dolt.auto-push` as `false`;
   - `.beads/metadata.json` is not there, or holds anything but what a database that bd opens itself in the folder has: `database`, `backend` `dolt`, `dolt_mode` `embedded`, `dolt_database`, `project_id`, `last_bd_version`, `stale_closed_issues_days` and `deletions_retention_days`;
   - a database's own Dolt config, `<database>/.dolt/config.json`, of any folder below `.beads/embeddeddolt`, holds a key;
   - a folder below `.beads/embeddeddolt`, other than the cache itself, has the name `git-remote-cache`;
+  - a database's list of remotes, `<database>/.dolt/repo_state.json`, does not hold exactly the remote `origin` at the address of the setting `remote`;
   - a key is given twice in one of these files.
 
   The message names the file and the folder; a person can change or remove it, and bd makes the cache again.

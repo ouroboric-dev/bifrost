@@ -33,8 +33,8 @@ var bdHardening = []string{
 	"-e", "GIT_SSH_COMMAND=" + sshCommand, "-e", "DOLT_SSH_COMMAND=/bin/false",
 }
 
-// sshCommand makes the git calls of one container share one SSH connection, whose control socket lies on no mount,
-// and reads only the image's own ssh config.
+// sshCommand has git's ssh read only the image's own ssh config. The git calls of one container share one SSH
+// connection only where that file says so; this command does not.
 const sshCommand = "ssh -F /etc/ssh/ssh_config.d/00-ouroboric.conf"
 
 // limits are the shares of the time of one request; tests shorten them. ygg ends an adapter at 60 seconds.
