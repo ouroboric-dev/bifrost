@@ -123,6 +123,11 @@ func (r *runner) look() *bdFailure {
 	if info, err := os.Stat(filepath.Join(r.s.dir, ".beads")); err != nil || !info.IsDir() {
 		return &bdFailure{msg: oneLine("the scope folder " + r.scope + " holds no .beads"), missing: true}
 	}
+	return r.engine()
+}
+
+// engine looks for the engine and the image.
+func (r *runner) engine() *bdFailure {
 	path, err := exec.LookPath("podman")
 	if err != nil {
 		return &bdFailure{msg: "podman was not found on PATH", missing: true}
@@ -152,10 +157,10 @@ func (r *runner) container(end time.Time, sh shape, args []string) bdRun {
 		change = "; a change may have been made"
 	}
 	const late = "bd did not answer in time"
-	if !time.Now().Before(end) {
+	if !time.Now().Before(end) || r.base().Err() != nil {
 		return bdRun{cut: true, fail: &bdFailure{msg: late, missing: true}}
 	}
-	ctx, cancel := context.WithDeadline(context.Background(), end)
+	ctx, cancel := context.WithDeadline(r.base(), end)
 	defer cancel()
 	name := containerName(r.s.name)
 	limit := int(math.Ceil(time.Until(end).Seconds())) + 2 // a little above the command's own time

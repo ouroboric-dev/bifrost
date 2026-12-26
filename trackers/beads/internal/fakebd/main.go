@@ -7,6 +7,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -54,6 +55,8 @@ type issue struct {
 }
 
 type database struct {
+	// Plain answers a command line with no --json by printing it, as a person's command would print.
+	Plain          bool     `json:"plain,omitempty"`
 	Next           int      `json:"next"`
 	CustomStatuses []string `json:"custom_statuses"`
 	RefuseStatus   bool     `json:"refuse_status"`
@@ -122,7 +125,59 @@ func logCall(dbPath string, args []string) {
 	_, _ = f.Write(append(line, '\n'))
 }
 
+// bootstrap makes a database in BEADS_DIR whose remote is the one that config.yaml names, as bd bootstrap does. The file
+// bootstrap beside the program makes it "fail" with code 1, or end with code 0 and no metadata.json when it says "empty".
+func bootstrap() int {
+	self, err := os.Executable()
+	if err != nil {
+		return fail(1, "Error: %v", err)
+	}
+	how, _ := os.ReadFile(filepath.Join(filepath.Dir(self), "bootstrap")) //nolint:gosec // written by the test
+	dir := os.Getenv("BEADS_DIR")
+	config, err := os.ReadFile(filepath.Join(dir, "config.yaml")) //nolint:gosec // the folder the test gave
+	if err != nil {
+		return fail(1, "Error: no config")
+	}
+	var url string
+	_, quoted, ok := strings.Cut(strings.TrimSpace(string(config)), "sync:\n  remote: ")
+	if !ok || json.Unmarshal([]byte(quoted), &url) != nil {
+		return fail(1, "Error: the config does not parse")
+	}
+	// What a clone that stopped half way leaves.
+	if err := os.WriteFile(filepath.Join(dir, "partial"), nil, 0o600); err != nil {
+		return fail(1, "Error: %v", err)
+	}
+	if string(how) == "fail" {
+		return fail(1, "Error: could not clone")
+	}
+	// "write FILE" leaves a file in the copy, and "remote" gives it another remote.
+	if name, ok := strings.CutPrefix(string(how), "write "); ok {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			return fail(1, "Error: %v", err)
+		}
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			return fail(1, "Error: %v", err)
+		}
+	}
+	if string(how) == "remote" {
+		url += "x"
+	}
+	if code := save(filepath.Join(dir, "fakebd.json"), database{Next: 1, Remotes: []remote{{Name: "origin", URL: url}}}); code != 0 {
+		return code
+	}
+	if string(how) != "empty" {
+		if err := os.WriteFile(filepath.Join(dir, "metadata.json"), []byte("{}"), 0o600); err != nil {
+			return fail(1, "Error: %v", err)
+		}
+	}
+	return 0
+}
+
 func run(args []string) int {
+	if slices.Equal(args, []string{"bootstrap", "--yes"}) {
+		return bootstrap()
+	}
 	dbPath := findDB()
 	if dbPath == "" {
 		return fail(1, "Error: no beads database found")
@@ -136,6 +191,13 @@ func run(args []string) int {
 	if err := json.Unmarshal(raw, &db); err != nil {
 		return fail(1, "Error: the database does not parse: %v", err)
 	}
+	// An argument that asks for standard input: it is printed, and nothing else is done.
+	if slices.ContainsFunc(args, func(a string) bool { return a == "-" || strings.HasSuffix(a, "=-") }) {
+		if _, err := io.Copy(os.Stdout, os.Stdin); err != nil {
+			return fail(1, "Error: %v", err)
+		}
+		return 0
+	}
 	if len(args) == 2 && args[0] == "dolt" {
 		return syncStep(dbPath, db, args[1])
 	}
@@ -143,6 +205,10 @@ func run(args []string) int {
 		wait(db.Waits[args[1]])
 	}
 	if len(args) == 0 || args[0] != "--json" {
+		if db.Plain {
+			fmt.Println(strings.Join(args, " "))
+			return 0
+		}
 		return fail(2, "fakebd: only --json is supported")
 	}
 	args = args[1:]

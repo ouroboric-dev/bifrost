@@ -259,6 +259,9 @@ func (s *settings) judgePlaces(scope string) error {
 		if err := judgeEngine(scope, dir); err != nil {
 			return err
 		}
+		if err := judgeAgent(scope, dir); err != nil {
+			return err
+		}
 	}
 
 	if s.sync {
@@ -272,6 +275,27 @@ func (s *settings) judgePlaces(scope string) error {
 					"choose another data folder", scope, printable(repository))
 			}
 		}
+	}
+	return nil
+}
+
+// judgeAgent refuses a scope folder that holds the socket of the operator's own agent, which SSH_AUTH_SOCK names: a
+// container that has the folder would then have the agent.
+func judgeAgent(scope, dir string) error {
+	socket := os.Getenv("SSH_AUTH_SOCK")
+	if socket == "" {
+		return nil
+	}
+	socket, err := filepath.Abs(socket)
+	if err != nil {
+		return fmt.Errorf("the path of SSH_AUTH_SOCK cannot be resolved: %w", err)
+	}
+	real, via, err := resolve(socket)
+	if err != nil {
+		return fmt.Errorf("the path of SSH_AUTH_SOCK cannot be resolved: %w", err)
+	}
+	if slices.ContainsFunc(append(via, real), func(p string) bool { return within(p, dir) }) {
+		return fmt.Errorf("%s: the scope folder may not hold the SSH agent's socket that SSH_AUTH_SOCK names", scope)
 	}
 	return nil
 }

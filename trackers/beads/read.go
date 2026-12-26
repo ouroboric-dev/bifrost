@@ -4,6 +4,7 @@ package beads
 
 import (
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -49,7 +50,7 @@ func (r *runner) beforeRead() (stale, asOf string) {
 		return "", inUTC(last)
 	}
 	why := ""
-	if unlock, err := st.lock(r.deadline(limits.lock)); err != nil {
+	if unlock, err := st.lock(r.deadline(limits.lock), syscall.LOCK_EX); err != nil {
 		why = oneLine(err.Error())
 		r.why = why
 	} else {
@@ -71,7 +72,7 @@ func (r *runner) beforeRead() (stale, asOf string) {
 
 // wantsSync is the record of the last pull, and whether it or the mark asks for a sync.
 func (r *runner) wantsSync() (last string, wanted bool) {
-	last = r.state.lastPull()
+	last = r.state.record("last-pull")
 	return last, r.state.marked() || tooOld(last, now(), r.s.pullAfter)
 }
 

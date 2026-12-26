@@ -81,11 +81,15 @@ type runner struct {
 	checksEnd  time.Time
 	workEnd    time.Time // when the commands that do the work have used their share
 	removeLeft time.Duration
+	pullShare  time.Duration
+	pushShare  time.Duration
 
 	podman      string // the program, once checked
 	checked     bool
 	checkFailed *bdFailure
 	changed     bool // a command that writes has succeeded in a container, and was not undone
+
+	stop context.Context // ends what runs when it is done; nil is never
 
 	state  *state // of an entry that syncs
 	wrote  bool   // a command that writes was started
@@ -99,7 +103,7 @@ func newRunner(scope string, s settings) *runner {
 	if s.sync {
 		total = syncTotal()
 	}
-	return &runner{scope: scope, s: s, began: now(), end: time.Now().Add(total), removeLeft: limits.remove}
+	return &runner{scope: scope, s: s, began: now(), end: time.Now().Add(total), removeLeft: limits.remove, pullShare: limits.pull, pushShare: limits.push}
 }
 
 // deadline is when a phase that starts now, with this share, has to end.
@@ -116,6 +120,14 @@ func (r *runner) checksDeadline() time.Time {
 		r.checksEnd = r.deadline(limits.checks)
 	}
 	return r.checksEnd
+}
+
+// base is the context of what the runner starts.
+func (r *runner) base() context.Context {
+	if r.stop != nil {
+		return r.stop
+	}
+	return context.Background()
 }
 
 // bdRun is how one command of bd went.
@@ -176,7 +188,7 @@ func (r *runner) exec(end time.Time, sh shape, args []string) bdRun {
 	if r.s.container {
 		return r.container(end, sh, args)
 	}
-	ctx, cancel := context.WithDeadline(context.Background(), end)
+	ctx, cancel := context.WithDeadline(r.base(), end)
 	defer cancel()
 	var env []string
 	if sh == syncing && r.s.socket != "" {

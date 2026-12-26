@@ -176,6 +176,7 @@ func run(args []string) int {
 // container runs inside-bd as the container of args would run bd.
 func container(args []string) int {
 	var data, image string
+	var stdin bool
 	var env, bd []string
 	for i := 0; i < len(args); i++ {
 		switch a := args[i]; a {
@@ -189,7 +190,9 @@ func container(args []string) int {
 		case "-e":
 			i++
 			env = append(env, args[i])
-		case "-i", "--rm":
+		case "-i":
+			stdin = true
+		case "--rm":
 		default:
 			if !strings.HasPrefix(a, "-") {
 				image, bd = a, args[i+1:]
@@ -205,7 +208,10 @@ func container(args []string) int {
 	}
 	cmd := exec.Command(filepath.Join(here, "inside-bd"), bd...) //nolint:gosec // the fake bd beside this program
 	cmd.Dir, cmd.Env = data, env
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	if stdin { // as podman, which gives a container no standard input without -i
+		cmd.Stdin = os.Stdin
+	}
 	err := cmd.Run()
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
