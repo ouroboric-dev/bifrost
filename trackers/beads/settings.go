@@ -148,8 +148,10 @@ func (s *settings) parseSync(in map[string]string) error {
 		}
 	}
 	if v, ok := in["remote"]; ok {
-		if v == "" || holdsPassword(v) {
-			return errors.New("the setting remote takes the address of the one remote, with no password in it")
+		// The same text in config.yaml is judged as equal to the setting, and bd, which reads it as YAML, must take no
+		// other value from it: no space, quote, \ or #.
+		if !strings.Contains(v, "://") || strings.ContainsFunc(v, unicode.IsSpace) || strings.ContainsAny(v, "\"'\\#") || holdsPassword(v) {
+			return errors.New("the setting remote takes the address of the one remote, with :// and with no password, space, quote, \\ or # in it")
 		}
 		s.remote = v
 	}
@@ -242,11 +244,15 @@ func (s *settings) judgePlaces(scope string) error {
 	}
 	state, stateVia, err := resolve(filepath.Join(home, ".local", "state", "bifrost", "beads"))
 	if err != nil {
-		return fmt.Errorf("the state folder's path cannot be resolved: %w", err)
+		return errors.New("the state folder's path cannot be resolved: " + strings.ReplaceAll(err.Error(), home, "~"))
 	}
 	// As for the socket: a link in the scope folder could lead the state folder anywhere.
 	if slices.ContainsFunc(append(stateVia, state), func(p string) bool { return within(p, dir) }) {
 		return fmt.Errorf("%s: the scope folder may not hold the state folder ~/.local/state/bifrost/beads", scope)
+	}
+	// A container of such a folder could write the marks of another tracker.
+	if within(dir, state) {
+		return fmt.Errorf("%s: the scope folder may not lie inside the state folder ~/.local/state/bifrost/beads", scope)
 	}
 
 	if s.container {
@@ -257,12 +263,13 @@ func (s *settings) judgePlaces(scope string) error {
 
 	if s.sync {
 		for _, p := range append(via, dir) {
-			in, err := inRepository(p)
+			repository, err := repositoryOf(p)
 			if err != nil {
 				return fmt.Errorf("%s: whether the folder lies in a repository cannot be told: %w", scope, err)
 			}
-			if in {
-				return fmt.Errorf("%s: a tracker that syncs may only be in a folder outside every repository", scope)
+			if repository != "" {
+				return fmt.Errorf("%s: a tracker that syncs may only be in a folder outside every repository, and %s holds a .git: "+
+					"choose another data folder", scope, printable(repository))
 			}
 		}
 	}
@@ -342,18 +349,18 @@ func resolve(path string) (real string, via []string, err error) {
 	return dir, via, nil
 }
 
-// inRepository reports that dir, a path with no link in it, or a folder above it holds .git, a folder or a file. It
-// starts no git.
-func inRepository(dir string) (bool, error) {
+// repositoryOf returns dir, a path with no link in it, or the folder above it that holds .git, a folder or a file; ""
+// where none does. It starts no git.
+func repositoryOf(dir string) (string, error) {
 	for {
 		switch _, err := os.Lstat(filepath.Join(dir, ".git")); {
 		case err == nil:
-			return true, nil
+			return dir, nil
 		case !errors.Is(err, fs.ErrNotExist): // a place that cannot be told is not outside
-			return false, err
+			return "", err
 		}
 		if dir == filepath.Dir(dir) {
-			return false, nil
+			return "", nil
 		}
 		dir = filepath.Dir(dir)
 	}

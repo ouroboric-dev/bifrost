@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -103,18 +104,21 @@ func TestContainerArguments(t *testing.T) {
 	head := []string{"run", "--rm"}
 	limited := []string{
 		"--name", "word-bd-1", "--cpus", "1", "--memory", "1g", "--userns=keep-id", "--cap-drop=ALL",
-		"--security-opt=no-new-privileges", "--pull=never", "--http-proxy=false",
+		"--security-opt=no-new-privileges", "--pull=never", "--http-proxy=false", "--timeout", "7",
+	}
+	bdVars := []string{
+		"-e", "GIT_DIR=/dev/null", "-e", "BD_NO_HOOKS=1", "-e", "BD_DISABLE_METRICS=1", "-e", "DOLT_METRICS_DISABLED=1",
+		"-e", "GIT_CONFIG_COUNT=1", "-e", "GIT_CONFIG_KEY_0=core.hooksPath", "-e", "GIT_CONFIG_VALUE_0=/dev/null",
+		"-e", "GIT_CONFIG_GLOBAL=/dev/null", "-e", "GIT_CONFIG_NOSYSTEM=1", "-e", "GIT_ALLOW_PROTOCOL=ssh",
+		"-e", "GIT_SSH_COMMAND=ssh -F /etc/ssh/ssh_config.d/00-ouroboric.conf", "-e", "DOLT_SSH_COMMAND=/bin/false",
 	}
 	vars := []string{
-		"-e", "HOME=/tmp", "-e", "BEADS_DIR=/data/.beads", "-e", "BEADS_ACTOR=Ada the agent", "-e", "BD_DISABLE_METRICS=1",
+		"-e", "HOME=/tmp", "-e", "BEADS_DIR=/data/.beads", "-e", "BEADS_ACTOR=Ada the agent",
 		"-e", "BD_NON_INTERACTIVE=1",
 	}
 	tail := []string{"-v", "/srv/t:/data:z", "-w", "/data", "--entrypoint", "bd", testImage, "--json", "list"}
-	offline := []string{"--network", "none"}
-	online := []string{
-		"-v", "/run/a.sock:/agent.sock", "-e", "SSH_AUTH_SOCK=/agent.sock",
-		"-e", "GIT_SSH_COMMAND=ssh -o ControlMaster=auto -o ControlPath=/tmp/cm-%C -o ControlPersist=60",
-	}
+	offline := append([]string{"--network", "none"}, bdVars...)
+	online := append([]string{"-v", "/run/a.sock:/agent.sock", "-e", "SSH_AUTH_SOCK=/agent.sock"}, bdVars...)
 	for _, tc := range []struct {
 		sh    shape
 		stdin bool
@@ -125,7 +129,7 @@ func TestContainerArguments(t *testing.T) {
 		{plain, true, slices.Concat(head, []string{"-i"}, limited, offline, vars, tail)},
 		{syncing, true, slices.Concat(head, []string{"-i"}, limited, online, vars, tail)},
 	} {
-		got := containerArgs(s, "/srv/t", tc.sh, "word-bd-1", tc.stdin, []string{"--json", "list"})
+		got := containerArgs(s, "/srv/t", tc.sh, "word-bd-1", tc.stdin, 7, []string{"--json", "list"})
 		if !slices.Equal(got, tc.want) {
 			t.Errorf("shape %d, stdin %t:\n got %q\nwant %q", tc.sh, tc.stdin, got, tc.want)
 		}
@@ -157,7 +161,8 @@ func TestContainerOfARequest(t *testing.T) {
 			t.Errorf("name %q", c.Args[i])
 		}
 		s := settings{container: true, image: testImage, name: "word", actor: "ada"}
-		want := containerArgs(s, scope, plain, c.Args[i], false, []string{"--json", "list", "--all", "--limit", "0"})
+		// 40 seconds for the commands of an entry that does not sync, and two more.
+		want := containerArgs(s, scope, plain, c.Args[i], false, 42, []string{"--json", "list", "--all", "--limit", "0"})
 		if !slices.Equal(c.Args, want) {
 			t.Errorf("got %q\nwant %q", c.Args, want)
 		}
@@ -329,7 +334,7 @@ func TestAContainerThatMayStillRunIsRemoved(t *testing.T) {
 func TestALateContainerIsRemoved(t *testing.T) {
 	old := limits
 	t.Cleanup(func() { limits = old })
-	limits.work, limits.remove = 500*time.Millisecond, 500*time.Millisecond
+	limits.alone, limits.remove = 500*time.Millisecond, 500*time.Millisecond
 
 	dir := fakeEngine(t)
 	t.Setenv("PATH", dir)
@@ -390,7 +395,7 @@ func TestALateContainerIsRemoved(t *testing.T) {
 func TestTheWorkShareIsOneForAllCommands(t *testing.T) {
 	old := limits
 	t.Cleanup(func() { limits = old })
-	limits.work = 1500 * time.Millisecond
+	limits.alone = 1500 * time.Millisecond
 
 	dir := fakeEngine(t)
 	t.Setenv("PATH", dir)
@@ -453,11 +458,21 @@ func TestPodmanGetsNoSecret(t *testing.T) {
 
 // The shipped limits of a request in containers leave ygg, which ends an adapter at 60 seconds, its margin.
 func TestTheLimitsFit(t *testing.T) {
-	if limits.checks != 3*time.Second || limits.work != 40*time.Second || limits.remove != 3*time.Second {
-		t.Errorf("limits %+v", limits)
+	s := time.Second
+	got := []time.Duration{
+		limits.lock, limits.checks, limits.pull, limits.work, limits.push, limits.remove, limits.beforeWork,
+		limits.beforeWrite, limits.alone,
 	}
-	if sum := limits.checks + limits.work + limits.remove; sum > 55*time.Second {
-		t.Errorf("the shares make %s", sum)
+	if want := []time.Duration{13 * s, 3 * s, 9 * s, 8 * s, 19 * s, 3 * s, 27 * s, 3 * s, 40 * s}; !slices.Equal(got, want) {
+		t.Errorf("limits %v, want %v", got, want)
+	}
+	for _, sum := range []time.Duration{
+		limits.lock + limits.checks + limits.pull + limits.work + limits.push + limits.remove,
+		limits.checks + limits.alone + limits.remove,
+	} {
+		if sum > 55*s {
+			t.Errorf("the shares make %s", sum)
+		}
 	}
 }
 
@@ -575,4 +590,35 @@ func TestALaterFailureSaysThatAChangeWasMade(t *testing.T) {
 			t.Errorf("got %+v", ans.Error)
 		}
 	})
+}
+
+// A container ends by itself when the adapter was killed and cannot remove it.
+func TestEveryContainerHasATimeLimit(t *testing.T) {
+	w := newSyncWorld(t)
+	if ans := w.ask(t, moveReq("", "closed")); ans.Error != nil {
+		t.Fatalf("%+v", ans.Error)
+	}
+	// Two seconds above the share: of the checks, the pull, the work and the push.
+	want := map[string]int{"dolt remote list": 5, "dolt pull": 11, "show": 10, "update": 10, "dolt push": 21}
+	seen := 0
+	for _, c := range runs(podmanCalls(t, w.dir)) {
+		bd := strings.Join(c.Args[slices.Index(c.Args, testImage)+1:], " ")
+		for word, most := range want {
+			if !strings.Contains(bd, word) {
+				continue
+			}
+			seen++
+			i := slices.Index(c.Args, "--timeout")
+			if i < 0 {
+				t.Errorf("%s: no --timeout: %q", bd, c.Args)
+				continue
+			}
+			if n, err := strconv.Atoi(c.Args[i+1]); err != nil || n > most || n < most-2 {
+				t.Errorf("%s: --timeout %s, want %d or a little less", bd, c.Args[i+1], most)
+			}
+		}
+	}
+	if seen != len(want) {
+		t.Errorf("saw %d of %d containers", seen, len(want))
+	}
 }

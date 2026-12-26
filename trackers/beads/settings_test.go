@@ -146,7 +146,7 @@ func TestSettings(t *testing.T) {
 		notKnown  = "; the settings are run, image, name, actor, sync, remote, pull_after, socket and fingerprint"
 		badName   = "the setting name takes lowercase letters, digits, ., _ and -, a letter or digit first"
 		badImage  = "the setting image takes the name of an image, which does not start with -"
-		badRemote = "the setting remote takes the address of the one remote, with no password in it"
+		badRemote = "the setting remote takes the address of the one remote, with :// and with no password, space, quote, \\ or # in it"
 		badAge    = "the setting pull_after takes a Go duration of zero or more, such as 5m"
 		badSocket = "the setting socket takes an absolute path with no : and no line break"
 		badPrint  = "the setting fingerprint takes the fingerprint of the key, SHA256: first, as ssh-keygen -lf prints it"
@@ -196,14 +196,22 @@ func TestSettings(t *testing.T) {
 		"password scp":        {with(syncing, "remote", "ada:hunter2@example.org:org/t.git"), badRemote},
 		"password with slash": {with(syncing, "remote", "https://ada:hun/ter2@example.org/t.git"), badRemote},
 		"password and break":  {with(syncing, "remote", "https://ada:hunter2@example.org/\nt"), control("remote")},
-		"age no number":       {with(syncing, "pull_after", "soon"), badAge},
-		"age below zero":      {with(syncing, "pull_after", "-1s"), badAge},
-		"age empty":           {with(syncing, "pull_after", ""), badAge},
-		"socket relative":     {with(syncing, "socket", "run/agent.sock"), badSocket},
-		"socket empty":        {with(syncing, "socket", ""), badSocket},
-		"socket with colon":   {with(syncing, "socket", "/run/a:b"), badSocket},
-		"print md5":           {with(syncing, "fingerprint", "MD5:aa:bb"), badPrint},
-		"print short":         {with(syncing, "fingerprint", "SHA256:abc"), badPrint},
+		// bd would read another value in config.yaml than the one that the same text there is judged as.
+		"remote with a space":     {with(syncing, "remote", "https://example.org/t.git x"), badRemote},
+		"remote with a no-break":  {with(syncing, "remote", "https://example.org/t.git\u00a0"), badRemote},
+		"remote with a quote":     {with(syncing, "remote", `https://example.org/t".git`), badRemote},
+		"remote with a tick":      {with(syncing, "remote", "https://example.org/t'.git"), badRemote},
+		"remote with a backslash": {with(syncing, "remote", `https://example.org/t\x2e.git`), badRemote},
+		"remote with a hash":      {with(syncing, "remote", "https://example.org/t.git#x"), badRemote},
+		"remote with no scheme":   {with(syncing, "remote", "git@example.org:org/t.git"), badRemote},
+		"age no number":           {with(syncing, "pull_after", "soon"), badAge},
+		"age below zero":          {with(syncing, "pull_after", "-1s"), badAge},
+		"age empty":               {with(syncing, "pull_after", ""), badAge},
+		"socket relative":         {with(syncing, "socket", "run/agent.sock"), badSocket},
+		"socket empty":            {with(syncing, "socket", ""), badSocket},
+		"socket with colon":       {with(syncing, "socket", "/run/a:b"), badSocket},
+		"print md5":               {with(syncing, "fingerprint", "MD5:aa:bb"), badPrint},
+		"print short":             {with(syncing, "fingerprint", "SHA256:abc"), badPrint},
 	}
 	// A control character in any value is refused, whatever a caller checked before.
 	for _, k := range []string{"run", "image", "name", "actor", "sync", "remote", "pull_after", "socket", "fingerprint"} {
@@ -262,8 +270,9 @@ func TestPlaces(t *testing.T) {
 	state := func(s string) string {
 		return s + ": the scope folder may not hold the state folder ~/.local/state/bifrost/beads"
 	}
-	repo := func(s string) string {
-		return s + ": a tracker that syncs may only be in a folder outside every repository"
+	repo := func(s, repository string) string {
+		return s + ": a tracker that syncs may only be in a folder outside every repository, and " + repository +
+			" holds a .git: choose another data folder"
 	}
 
 	t.Run("relative scope", func(t *testing.T) {
@@ -405,8 +414,32 @@ func TestPlaces(t *testing.T) {
 		}
 	})
 
+	// A container of a scope folder inside the state folder could write another tracker's marks.
+	t.Run("inside the state folder", func(t *testing.T) {
+		root, home, _ := places(t)
+		state := home + "/.local/state/bifrost/beads"
+		mkdir(t, state+"/0123/deeper")
+		link(t, state+"/0123", root+"/into")
+		in := func(s string) string {
+			return s + ": the scope folder may not lie inside the state folder ~/.local/state/bifrost/beads"
+		}
+		for _, scope := range []string{state + "/0123", state + "/0123/deeper", state + "/not-there", root + "/into"} {
+			refused(t, dir, scope, plainContainer(), in(scope))
+			refused(t, dir, scope, map[string]string{"run": "host"}, in(scope))
+		}
+	})
+	t.Run("inside a state folder that is a link", func(t *testing.T) {
+		root, home, _ := places(t)
+		mkdir(t, root+"/elsewhere/bifrost/beads/0123")
+		mkdir(t, home+"/.local")
+		link(t, root+"/elsewhere", home+"/.local/state")
+		scope := root + "/elsewhere/bifrost/beads/0123"
+		refused(t, dir, scope, plainContainer(), scope+": the scope folder may not lie inside the state folder ~/.local/state/bifrost/beads")
+	})
+
 	// Only an entry that syncs has to lie outside every repository.
-	repositories := func(t *testing.T) (root string, scopes []string) {
+	// repositories makes scope folders that lie in a repository, and says which folder that is for each.
+	repositories := func(t *testing.T) (root string, scopes map[string]string) {
 		root, _, _ = places(t)
 		mkdir(t, root+"/repo/.git")
 		mkdir(t, root+"/repo/a/b")
@@ -419,22 +452,23 @@ func TestPlaces(t *testing.T) {
 		link(t, root+"/repo/a", root+"/into")
 		link(t, root+"/free", root+"/repo/out") // a link that a committed file chose
 		link(t, root+"/repo/out", root+"/round")
-		return root, []string{
-			root + "/repo", root + "/repo/a/b", root + "/tree", root + "/tree/sub", root + "/own",
-			root + "/into", root + "/into/b", root + "/repo/out", root + "/round",
+		repo, tree := root+"/repo", root+"/tree"
+		return root, map[string]string{
+			repo: repo, repo + "/a/b": repo, tree: tree, tree + "/sub": tree, root + "/own": root + "/own",
+			root + "/into": repo, root + "/into/b": repo, repo + "/out": repo, root + "/round": repo,
 		}
 	}
 	t.Run("a repository", func(t *testing.T) {
 		_, scopes := repositories(t)
-		for _, scope := range scopes {
+		for scope, repository := range scopes {
 			for _, in := range []map[string]string{syncingContainer(), {"sync": "yes"}} {
-				refused(t, dir, scope, in, repo(scope))
+				refused(t, dir, scope, in, repo(scope, repository))
 			}
 		}
 	})
 	t.Run("a repository and no sync", func(t *testing.T) {
 		_, scopes := repositories(t)
-		for _, scope := range scopes {
+		for scope := range scopes {
 			for _, in := range []map[string]string{plainContainer(), {"run": "host"}} {
 				if _, err := parseSettings(scope, in); err != nil {
 					t.Errorf("%s: %v", scope, err)

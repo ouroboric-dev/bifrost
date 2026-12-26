@@ -34,12 +34,32 @@ type fakeIssue struct {
 	Comments    []fakeComment `json:"comments,omitempty"`
 }
 
+type fakeRemote struct {
+	Name string `json:"name"`
+	URL  string `json:"url"`
+}
+
+type fakeStep struct {
+	Say    string      `json:"say,omitempty"`
+	Code   int         `json:"code,omitempty"`
+	Wait   string      `json:"wait,omitempty"`
+	Brings []fakeIssue `json:"brings,omitempty"`
+}
+
 type fakeDB struct {
 	Next           int         `json:"next"`
 	CustomStatuses []string    `json:"custom_statuses"`
 	RefuseStatus   bool        `json:"refuse_status"`
 	RefuseComments bool        `json:"refuse_comments"`
 	Issues         []fakeIssue `json:"issues"`
+
+	Remotes []fakeRemote `json:"remotes,omitempty"`
+	// RemoteList is what "dolt remote list" prints as it stands, in place of Remotes.
+	RemoteList string            `json:"remote_list,omitempty"`
+	Pull       fakeStep          `json:"pull,omitempty"`
+	Push       fakeStep          `json:"push,omitempty"`
+	Waits      map[string]string `json:"waits,omitempty"`
+	Sent       []fakeIssue       `json:"sent,omitempty"`
 }
 
 type fakeCall struct {
@@ -47,6 +67,7 @@ type fakeCall struct {
 	BeadsDir string   `json:"beads_dir"`
 	BeadsDB  string   `json:"beads_db"`
 	HasToken bool     `json:"has_token"`
+	Sock     string   `json:"sock"`
 	Args     []string `json:"args"`
 }
 
@@ -72,6 +93,13 @@ func seedDB(t *testing.T, scope string, db fakeDB) {
 	}
 	if err := os.WriteFile(filepath.Join(scope, ".beads", "fakebd.json"), data, 0o600); err != nil {
 		t.Fatal(err)
+	}
+	// metadata.json, as bd itself would write it: a sync refuses a folder without one.
+	meta := filepath.Join(scope, ".beads", "metadata.json")
+	if _, err := os.Stat(meta); os.IsNotExist(err) {
+		if err := os.WriteFile(meta, []byte(`{"database":"dolt","backend":"dolt","dolt_mode":"embedded","dolt_database":"beads"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
