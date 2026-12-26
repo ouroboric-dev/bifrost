@@ -81,6 +81,8 @@ type runner struct {
 	checksEnd  time.Time
 	workEnd    time.Time // when the commands that do the work have used their share
 	removeLeft time.Duration
+	pullShare  time.Duration
+	pushShare  time.Duration
 
 	podman      string // the program, once checked
 	checked     bool
@@ -99,7 +101,7 @@ func newRunner(scope string, s settings) *runner {
 	if s.sync {
 		total = syncTotal()
 	}
-	return &runner{scope: scope, s: s, began: now(), end: time.Now().Add(total), removeLeft: limits.remove}
+	return &runner{scope: scope, s: s, began: now(), end: time.Now().Add(total), removeLeft: limits.remove, pullShare: limits.pull, pushShare: limits.push}
 }
 
 // deadline is when a phase that starts now, with this share, has to end.

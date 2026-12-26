@@ -363,7 +363,7 @@ func TestTheRemoteIsTheOneNamed(t *testing.T) {
 func TestAChangeThatIsNotSent(t *testing.T) {
 	w := newSyncWorld(t)
 	failing := fakeStep{Code: 1, Say: "Error: the remote hung up"}
-	const unsent = "the push failed: the remote hung up; the change is safe on this machine; the next operation tries again"
+	const unsent = "the push failed: the remote hung up; the change is safe on this machine; the next operation tries again, and bifrost-beads sync sends it now"
 	w.db(t, func(db *fakeDB) { db.Push = failing })
 
 	first := w.ask(t, addTwo())

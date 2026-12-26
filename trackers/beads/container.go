@@ -123,6 +123,11 @@ func (r *runner) look() *bdFailure {
 	if info, err := os.Stat(filepath.Join(r.s.dir, ".beads")); err != nil || !info.IsDir() {
 		return &bdFailure{msg: oneLine("the scope folder " + r.scope + " holds no .beads"), missing: true}
 	}
+	return r.engine()
+}
+
+// engine looks for the engine and the image.
+func (r *runner) engine() *bdFailure {
 	path, err := exec.LookPath("podman")
 	if err != nil {
 		return &bdFailure{msg: "podman was not found on PATH", missing: true}

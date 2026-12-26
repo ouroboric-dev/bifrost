@@ -91,14 +91,14 @@ func (s *state) has(name string) bool {
 	return err == nil
 }
 
-// lock takes the lock alone, waiting until end, and returns what releases it.
-func (s *state) lock(end time.Time) (func(), error) {
+// lock takes the lock, alone or shared as how says (LOCK_EX, LOCK_SH), waiting until end, and returns what releases it.
+func (s *state) lock(end time.Time, how int) (func(), error) {
 	f, err := s.open("lock", os.O_CREATE|os.O_RDWR)
 	if err != nil {
 		return nil, fmt.Errorf("the lock cannot be taken: %w", err)
 	}
 	for {
-		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) //nolint:gosec // a descriptor
+		err := syscall.Flock(int(f.Fd()), how|syscall.LOCK_NB) //nolint:gosec // a descriptor
 		switch {
 		case err == nil:
 			s.sweep()
@@ -125,8 +125,27 @@ func (s *state) sweep() {
 }
 
 // mark says that a change may be unsent, on the disk before it returns: the change must not outlive the mark.
-func (s *state) mark() error {
-	f, err := s.open("not-sent", os.O_CREATE|os.O_WRONLY)
+func (s *state) mark() error { return s.create("not-sent") }
+
+// hold makes held, the mark of something that writes for as long as it is open.
+func (s *state) hold() error { return s.create("held") }
+
+// release says that what held was made for has ended: the mark first, so that only a sync that begins now clears it.
+func (s *state) release() error {
+	if !s.has("held") {
+		return nil
+	}
+	if err := s.mark(); err != nil {
+		return err
+	}
+	if err := os.Remove(filepath.Join(s.dir, "held")); err != nil {
+		return err
+	}
+	return s.flushDir()
+}
+
+func (s *state) create(name string) error {
+	f, err := s.open(name, os.O_CREATE|os.O_WRONLY)
 	if err != nil {
 		return err
 	}
@@ -174,9 +193,9 @@ func (s *state) sent() error {
 	return err
 }
 
-// lastPull is the record of the last pull: "" where there is none, and "?" where it holds nothing that can be read.
-func (s *state) lastPull() string {
-	f, err := s.open("last-pull", os.O_RDONLY)
+// record is the record name of a time: "" where there is none, and "?" where it holds nothing that can be read.
+func (s *state) record(name string) string {
+	f, err := s.open(name, os.O_RDONLY)
 	if errors.Is(err, fs.ErrNotExist) {
 		return ""
 	}

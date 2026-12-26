@@ -18,7 +18,11 @@ import (
 
 const maxRequest = 16 << 20
 
+// With no argument the program speaks the tracker adapter protocol, and with a command it serves a person's scripts.
 func main() {
+	if len(os.Args) > 1 {
+		os.Exit(beads.Script(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+	}
 	os.Exit(run(os.Stdin, os.Stdout, os.Stderr))
 }
 

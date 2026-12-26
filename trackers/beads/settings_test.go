@@ -357,6 +357,26 @@ func TestPlaces(t *testing.T) {
 			}
 		}
 	})
+	t.Run("the agent of the environment", func(t *testing.T) {
+		root, _, scope := places(t)
+		link(t, scope, root+"/link")
+		link(t, root+"/outside.sock", scope+"/chosen.sock")
+		msg := scope + ": the scope folder may not hold the SSH agent's socket that SSH_AUTH_SOCK names"
+		for _, socket := range []string{scope + "/agent.sock", root + "/link/agent.sock", scope + "/chosen.sock"} {
+			t.Setenv("SSH_AUTH_SOCK", socket)
+			refused(t, dir, scope, plainContainer(), msg)
+		}
+		for socket, in := range map[string]map[string]string{
+			scope + "/agent.sock":  {"run": "host"},
+			scope + "2/agent.sock": plainContainer(),
+			"":                     plainContainer(),
+		} {
+			t.Setenv("SSH_AUTH_SOCK", socket)
+			if _, err := parseSettings(scope, in); err != nil {
+				t.Errorf("%q: %v", socket, err)
+			}
+		}
+	})
 	t.Run("a neighbour of the scope folder", func(t *testing.T) {
 		_, _, scope := places(t)
 		if _, err := parseSettings(scope, with(syncingContainer(), "socket", scope+"2/agent.sock")); err != nil {

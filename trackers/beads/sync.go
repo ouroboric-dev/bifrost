@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 
@@ -22,7 +23,7 @@ func syncTotal() time.Duration {
 
 const (
 	nothing = "; nothing was written"
-	unsent  = "; the change is safe on this machine; the next operation tries again"
+	unsent  = "; the change is safe on this machine; the next operation tries again, and bifrost-beads sync sends it now"
 	// earlierUnsent is said by a request that wrote nothing of its own.
 	earlierUnsent = "; an earlier change is safe on this machine and was not sent yet; the next operation tries again"
 )
@@ -42,7 +43,7 @@ func (r *runner) change(ans gungnir.TrackerAnswer, do func() gungnir.TrackerAnsw
 		return refuse(ans, gungnir.TrackerErrorUnreachable, oneLine("the state folder cannot be used: "+err.Error()+nothing))
 	}
 	r.state = st
-	unlock, err := st.lock(r.deadline(limits.lock))
+	unlock, err := st.lock(r.deadline(limits.lock), syscall.LOCK_EX)
 	if err != nil {
 		r.why = oneLine(err.Error())
 		return refuse(ans, gungnir.TrackerErrorUnreachable, r.why+nothing)
@@ -95,15 +96,8 @@ func (r *runner) say(ans gungnir.TrackerAnswer) gungnir.TrackerAnswer {
 
 // pull brings the copy up to date: the checks, then bd dolt pull. It writes nothing of its own.
 func (r *runner) pull() *bdFailure {
-	if r.s.container {
-		if fail := r.check(); fail != nil {
-			return fail
-		}
-		ctx, cancel := context.WithDeadline(context.Background(), r.checksDeadline())
-		defer cancel()
-		if err := checkAgent(ctx, r.s); err != nil {
-			return &bdFailure{msg: err.Error() + nothing}
-		}
+	if fail := r.ready(); fail != nil {
+		return fail
 	}
 	if fail := r.checkRemote(); fail != nil {
 		return &bdFailure{msg: fail.msg + nothing}
@@ -111,7 +105,36 @@ func (r *runner) pull() *bdFailure {
 	if why := r.checkCache(); why != "" {
 		return &bdFailure{msg: why + nothing}
 	}
-	res := r.exec(r.deadline(limits.pull), syncing, []string{"dolt", "pull"})
+	return r.fetch()
+}
+
+// ready checks, before a sync in containers, what needs none: the database, the engine, the image and the agent.
+func (r *runner) ready() *bdFailure {
+	if !r.s.container {
+		return nil
+	}
+	if fail := r.check(); fail != nil {
+		return fail
+	}
+	if fail := r.agent(); fail != nil {
+		return &bdFailure{msg: fail.msg + nothing}
+	}
+	return nil
+}
+
+// agent checks the SSH agent.
+func (r *runner) agent() *bdFailure {
+	ctx, cancel := context.WithDeadline(context.Background(), r.checksDeadline())
+	defer cancel()
+	if err := checkAgent(ctx, r.s); err != nil {
+		return &bdFailure{msg: err.Error()}
+	}
+	return nil
+}
+
+// fetch is bd dolt pull.
+func (r *runner) fetch() *bdFailure {
+	res := r.exec(r.deadline(r.pullShare), syncing, []string{"dolt", "pull"})
 	why, said := outcome("pull", res)
 	switch {
 	case why == "":
@@ -139,7 +162,7 @@ func (r *runner) push() string {
 	if err := r.state.sending(); err != nil {
 		return oneLine("the push did not start: " + err.Error())
 	}
-	res := r.exec(r.deadline(limits.push), syncing, []string{"dolt", "push"})
+	res := r.exec(r.deadline(r.pushShare), syncing, []string{"dolt", "push"})
 	why, _ := outcome("push", res)
 	switch {
 	case why == "":
