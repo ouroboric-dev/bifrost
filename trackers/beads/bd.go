@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/ouroboric-dev/gungnir"
@@ -141,7 +142,7 @@ func (r *runner) run(args ...string) ([]byte, *bdFailure) {
 	if !r.s.container && !r.s.sync {
 		ctx, cancel := context.WithTimeout(context.Background(), bdTimeout)
 		defer cancel()
-		res := hostBD(ctx, r.dir(), args, nil, "bd did not answer within 30s")
+		res := hostBD(ctx, r.dir(), args, nil, "bd did not answer within 30s", false)
 		return res.stdout, res.fail
 	}
 	if r.workEnd.IsZero() {
@@ -185,11 +186,13 @@ func (r *runner) exec(end time.Time, sh shape, args []string) bdRun {
 	if writes(args) {
 		late += "; a change may have been made"
 	}
-	return hostBD(ctx, r.dir(), args, env, late)
+	return hostBD(ctx, r.dir(), args, env, late, r.s.sync)
 }
 
-// hostBD runs the bd on PATH in dir, with more variables after the others.
-func hostBD(ctx context.Context, dir string, args, more []string, late string) bdRun {
+// hostBD runs the bd on PATH in dir, with more variables after the others. With group, bd gets a process group of its
+// own and a cut-off ends the group: in an entry that syncs, a program that bd started could else push after the lock is
+// free.
+func hostBD(ctx context.Context, dir string, args, more []string, late string, group bool) bdRun {
 	path, err := exec.LookPath("bd")
 	if err != nil {
 		return bdRun{fail: &bdFailure{msg: "bd was not found on PATH", missing: true}}
@@ -202,6 +205,10 @@ func hostBD(ctx context.Context, dir string, args, more []string, late string) b
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	cmd.WaitDelay = waitDelay
+	if group {
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	}
 	err = cmd.Run()
 	res := bdRun{stdout: stdout.buf.Bytes(), stderr: stderr.buf.Bytes()}
 	var exit *exec.ExitError

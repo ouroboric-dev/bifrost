@@ -23,7 +23,16 @@ func pulledWhen(last string, now time.Time) string {
 	if err != nil || at.After(now) {
 		return "when the copy was last pulled is not known"
 	}
-	return "the copy was last pulled " + at.UTC().Format(time.RFC3339)
+	return "the copy was last pulled " + inUTC(last)
+}
+
+// inUTC is the time of a record as an answer holds it. The caller has read it as a time: it is not too old.
+func inUTC(last string) string {
+	at, err := time.Parse(time.RFC3339, last)
+	if err != nil {
+		return ""
+	}
+	return at.UTC().Format(time.RFC3339)
 }
 
 // beforeRead syncs when the copy is too old or the mark is there, and returns what the answer says about the copy.
@@ -31,12 +40,13 @@ func pulledWhen(last string, now time.Time) string {
 func (r *runner) beforeRead() (stale, asOf string) {
 	st, err := openState(r.s.dir)
 	if err != nil {
-		return oneLine("the state folder cannot be used: " + err.Error()), ""
+		return oneLine("the state folder cannot be used: " + err.Error() +
+			"; when the copy was last pulled, and whether a change is unsent, is not known"), ""
 	}
 	r.state = st
 	last, wanted := r.wantsSync()
 	if !wanted {
-		return "", last
+		return "", inUTC(last)
 	}
 	why := ""
 	if unlock, err := st.lock(r.deadline(limits.lock)); err != nil {
@@ -46,7 +56,7 @@ func (r *runner) beforeRead() (stale, asOf string) {
 		defer unlock()
 		// Another command may have synced while this one waited.
 		if last, wanted = r.wantsSync(); !wanted {
-			return "", last
+			return "", inUTC(last)
 		}
 		why = r.syncForRead()
 	}
@@ -54,7 +64,7 @@ func (r *runner) beforeRead() (stale, asOf string) {
 	case why == "":
 		return "", ""
 	case !tooOld(last, now(), r.s.pullAfter):
-		return "", last
+		return "", inUTC(last)
 	}
 	return why + "; " + pulledWhen(last, now()), ""
 }
