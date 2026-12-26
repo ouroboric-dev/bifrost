@@ -45,6 +45,7 @@ type command struct {
 	bd      []string // the arguments after --
 
 	hold, release bool // of mark
+	first         bool // of sync: the remote holds no tracker yet, and the person says to send this database to it
 
 	limit int // of the container that pass starts; 0 is none
 
@@ -89,6 +90,7 @@ func parseCommand(args []string) (*command, error) {
 		f.IntVar(&wait, "wait", wait, "")
 	case "sync":
 		f.IntVar(&wait, "wait", wait, "")
+		f.BoolVar(&c.first, "first", false, "")
 	case "bootstrap", "status":
 	case "mark":
 		f.BoolVar(&c.hold, "hold", false, "")
@@ -468,10 +470,26 @@ func (c *command) pullAndPush() (int, error) {
 	}
 	quiet := r.base()
 	why := ""
-	if fail := r.fetch(); fail != nil {
-		why = strings.Replace(fail.msg, nothing, "", 1)
-	} else {
+	fail := r.fetch()
+	switch {
+	// Only the person who says --first decides that a remote with nothing on it is to be filled.
+	case c.first && fail == nil:
+		why = "the remote already holds a tracker, so nothing was pushed; use bifrost-beads sync"
+	case c.first && fail.empty:
+		// Marked first: a push that fails, or is stopped, leaves the change known as not sent.
+		if err := r.state.mark(); err != nil {
+			return 0, fmt.Errorf("the mark cannot be made: %w", err)
+		}
+		if why = r.push(); why != "" {
+			why += "; run bifrost-beads sync --first again"
+		}
+	case fail == nil:
 		why = r.push()
+	default:
+		why = strings.Replace(fail.msg, nothing, "", 1)
+	}
+	for _, line := range r.notices {
+		_, _ = fmt.Fprintln(c.stderr, line)
 	}
 	switch {
 	case why == "":
