@@ -13,6 +13,10 @@
 //	              be read, and the code is 0)
 //	on            a word of bd's arguments: wait-run and after-run are then for the calls that hold it alone
 //	vanish        "image exists" removes this program, so no container can start after it
+//	rm-none       how many calls of "rm" find no container; each later one prints the name that it removed
+//
+// A "run" that waits leaves its process id in run.pid, and "rm" makes the file rm-while-running when that process is
+// still there.
 //
 // For "run" it starts inside-bd, which lies beside it, in the folder that is mounted at /data, with the variables that
 // the arguments give. It is not named bd, so a call that skips the container finds none.
@@ -148,9 +152,22 @@ func run(args []string) int {
 		return 1
 	case len(args) > 0 && args[0] == "rm":
 		wait("wait-rm")
+		if pid, ok := read("run.pid"); ok {
+			if n, err := strconv.Atoi(pid); err == nil && syscall.Kill(n, 0) == nil {
+				_ = os.WriteFile(filepath.Join(here, "rm-while-running"), nil, 0o600)
+			}
+		}
+		if s, ok := read("rm-none"); ok {
+			if n, err := strconv.Atoi(s); err == nil && n > 0 {
+				_ = os.WriteFile(filepath.Join(here, "rm-none"), []byte(strconv.Itoa(n-1)), 0o600)
+				return 0
+			}
+		}
+		fmt.Println(args[len(args)-1])
 		return 0
 	case len(args) > 0 && args[0] == "run":
-		if chosen(args) {
+		if _, waits := read("wait-run"); waits && chosen(args) {
+			_ = os.WriteFile(filepath.Join(here, "run.pid"), []byte(strconv.Itoa(os.Getpid())), 0o600)
 			wait("wait-run")
 		}
 		if down {
