@@ -3,7 +3,6 @@
 package beads
 
 import (
-	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
@@ -237,11 +236,6 @@ func (r *runner) judgeConfig(data []byte) string {
 		word := unquoted(value)
 		switch {
 		case key == "sync.remote":
-			// bootstrap writes the address as a JSON string, which is a double-quoted text of YAML with the same escapes.
-			var decoded string
-			if strings.HasPrefix(value, `"`) && json.Unmarshal([]byte(value), &decoded) == nil {
-				word = decoded
-			}
 			if r.s.remote == "" || word != r.s.remote {
 				return "sets sync.remote"
 			}

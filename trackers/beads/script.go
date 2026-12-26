@@ -26,9 +26,9 @@ import (
 // StepLimit is how long a pull and a push of the command sync have, each; tests shorten it.
 var StepLimit = time.Minute
 
-// bootstrapLimit is the seconds after which the engine ends the container of bootstrap by itself: it has the agent's
-// socket, and a program that is killed cannot remove it.
-const bootstrapLimit = 600
+// BootstrapLimit is how long after which the engine ends the container of bootstrap by itself: it has the agent's
+// socket, and a program that is killed cannot remove it. Tests shorten it.
+var BootstrapLimit = 10 * time.Minute
 
 const (
 	// refusedCode is the exit code of every refusal of the program itself, as podman's for a container it did not start.
@@ -179,7 +179,9 @@ var (
 )
 
 // syncSteps are the commands of bd that reach the remote, or drop what came from it: none runs outside the lock.
-var syncSteps = []string{"sync", "federation sync", "dolt pull", "dolt push", "dolt remote reset-data"}
+// federation is refused whole, since its status reaches the remote as its sync does. init --remote reaches one too and
+// passes: bd init makes a database only where there is none, and only on the host is there a network for it.
+var syncSteps = []string{"sync", "federation", "bootstrap", "dolt pull", "dolt push", "dolt remote reset-data"}
 
 // judgeArgs refuses the arguments of bd that ask for a sync step, and a flag before the command that it does not know,
 // since it cannot tell whether the next argument is that flag's value.
@@ -202,7 +204,11 @@ func judgeArgs(args []string) error {
 		}
 		command = strings.TrimPrefix(command+" "+a, " ")
 		if slices.Contains(syncSteps, command) {
-			return fmt.Errorf("%s runs outside the lock here; use bifrost-beads sync", command)
+			use := "sync"
+			if command == "bootstrap" {
+				use = command
+			}
+			return fmt.Errorf("%s runs outside the lock here; use bifrost-beads %s", command, use)
 		}
 		if !slices.ContainsFunc(syncSteps, func(s string) bool { return strings.HasPrefix(s, command+" ") }) {
 			return nil
@@ -319,11 +325,15 @@ func (c *command) bootstrap() (int, error) {
 		return 0, err
 	}
 	r.s.dir = dir // what the container gets in place of the scope folder
-	c.bd, c.limit = []string{"bootstrap", "--yes"}, bootstrapLimit
+	c.bd, c.limit = []string{"bootstrap", "--yes"}, int(BootstrapLimit/time.Second)
 	stdout := c.stdout
 	c.stdout = c.stderr // what bd says of the clone is no output of this program
+	started := time.Now()
 	code, err := c.pass(syncing)
 	c.stdout = stdout
+	if code != 0 && r.s.container && time.Since(started) >= BootstrapLimit {
+		_, _ = fmt.Fprintf(c.stderr, "bifrost-beads: the engine stopped bootstrap at its limit of %s, and the scope folder is as it was\n", limitText(BootstrapLimit))
+	}
 	if err != nil || code != 0 {
 		return code, err
 	}
@@ -349,6 +359,14 @@ func (c *command) bootstrap() (int, error) {
 	_ = st.writeTime("last-pull", now())
 	_ = st.writeTime("last-sync", now())
 	return 0, nil
+}
+
+// limitText is a limit as a person says it.
+func limitText(d time.Duration) string {
+	if d%time.Minute == 0 {
+		return fmt.Sprintf("%d minutes", d/time.Minute)
+	}
+	return d.String()
 }
 
 // bootstrapName is the name that os.MkdirTemp gives the folder of a bootstrap.

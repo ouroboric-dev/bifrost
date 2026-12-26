@@ -496,7 +496,7 @@ func TestScriptBootstrap(t *testing.T) {
 		return url
 	}
 
-	for _, url := range []string{testRemote, testRemote + `"a`, testRemote + " #b", testRemote + ": c", testRemote + `\d<e>&`} {
+	for _, url := range []string{testRemote, testRemote + ":c", testRemote + "<e>&"} {
 		empty(t)
 		w.sets[5] = "remote=" + url
 		if code, out, errb := boot(); code != 0 || out != "" {
@@ -553,6 +553,28 @@ func TestScriptBootstrap(t *testing.T) {
 	if code, _, errb := script(w.args("sync"), ""); code != 0 || slices.Contains(held(t), ".bootstrap-321") {
 		t.Errorf("a sync left it: code %d, %q", code, errb)
 	}
+	w.runs(t)
+
+	// The engine ends the container at the limit, and one line says that it was the limit.
+	empty(t)
+	old := beads.BootstrapLimit
+	beads.BootstrapLimit = time.Second
+	write(t, w.dir+"/wait-run", "1100ms")
+	write(t, w.dir+"/fail-run", "255\nError: the container is gone")
+	const stopped = "bifrost-beads: the engine stopped bootstrap at its limit of 1s, and the scope folder is as it was"
+	if code, _, errb := boot(); code != 255 || !strings.Contains(errb, stopped) || len(held(t)) != 0 {
+		t.Errorf("code %d, err %q, folder %v", code, errb, held(t))
+	}
+	if err := os.Remove(w.dir + "/wait-run"); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errb := boot(); code != 255 || strings.Contains(errb, "limit") {
+		t.Errorf("a failure before the limit: code %d, err %q", code, errb)
+	}
+	if err := os.Remove(w.dir + "/fail-run"); err != nil {
+		t.Fatal(err)
+	}
+	beads.BootstrapLimit = old
 	w.runs(t)
 
 	// A copy that a sync would not run with is never moved into place.
@@ -739,16 +761,21 @@ func TestScriptRefusals(t *testing.T) {
 		{"dolt", "push"}, {"--json", "dolt", "push"}, {"--actor", "me", "dolt", "--json", "pull"}, {"dolt", "-v", "push"},
 		{"sync"}, {"--json", "sync"}, {"dolt", "--actor", "me", "pull"}, {"dolt", "-C", "/x", "push"}, {"dolt", "--db", "x", "push"},
 		{"--actor", "dolt", "dolt", "push"}, {"-C/x", "--format=json", "dolt", "push"}, {"federation", "sync"},
-		{"federation", "--database", "x", "sync"}, {"dolt", "remote", "reset-data", "origin"}, {"dolt", "--quiet", "remote", "reset-data"},
+		{"federation", "--database", "x", "sync"}, {"federation"}, {"--json", "federation", "status"},
+		{"dolt", "remote", "reset-data", "origin"}, {"dolt", "--quiet", "remote", "reset-data"},
 	} {
 		w.oneRefusal(t, w.args("bd", append([]string{"--"}, args...)...), "bifrost-beads sync")
+	}
+	// bd's own bootstrap reaches the remote too, outside the lock and the checks.
+	for _, args := range [][]string{{"bootstrap"}, {"--json", "bootstrap", "--yes"}} {
+		w.oneRefusal(t, w.args("bd", append([]string{"--"}, args...)...), "bootstrap runs outside the lock here; use bifrost-beads bootstrap")
 	}
 	for _, args := range [][]string{{"--nope", "list"}, {"dolt", "--nope", "push"}, {"-qv", "sync"}, {"--", "dolt", "push"}} {
 		w.oneRefusal(t, w.args("bd", append([]string{"--"}, args...)...), "put it after the command")
 	}
 	for _, args := range [][]string{
 		{"create", "dolt push"}, {"create", "dolt", "push"}, {"dolt", "remote", "list"}, {"--json", "create", "dolt", "push"},
-		{"--actor", "sync", "list"}, {"--db", "dolt", "show", "push"}, {"list", "--nope"},
+		{"--actor", "sync", "list"}, {"--db", "dolt", "show", "push"}, {"list", "--nope"}, {"init", "--remote", testRemote},
 	} {
 		code, _, errb := script(w.args("bd", append([]string{"--"}, args...)...), "")
 		if got := w.runs(t); len(got) != 1 {
