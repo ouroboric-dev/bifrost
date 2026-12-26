@@ -92,6 +92,13 @@ func seedDB(t *testing.T, scope string, db fakeDB) {
 	if err := os.WriteFile(filepath.Join(scope, ".beads", "fakebd.json"), data, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// metadata.json, as bd itself would write it: a sync refuses a folder without one.
+	meta := filepath.Join(scope, ".beads", "metadata.json")
+	if _, err := os.Stat(meta); os.IsNotExist(err) {
+		if err := os.WriteFile(meta, []byte(`{"database":"data","backend":"dolt","dolt_mode":"embedded"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func readDB(t *testing.T, scope string) fakeDB {

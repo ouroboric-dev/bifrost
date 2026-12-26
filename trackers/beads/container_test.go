@@ -106,19 +106,19 @@ func TestContainerArguments(t *testing.T) {
 		"--name", "word-bd-1", "--cpus", "1", "--memory", "1g", "--userns=keep-id", "--cap-drop=ALL",
 		"--security-opt=no-new-privileges", "--pull=never", "--http-proxy=false", "--timeout", "7",
 	}
+	bdVars := []string{
+		"-e", "GIT_DIR=/dev/null", "-e", "BD_NO_HOOKS=1", "-e", "BD_DISABLE_METRICS=1", "-e", "DOLT_METRICS_DISABLED=1",
+		"-e", "GIT_CONFIG_COUNT=1", "-e", "GIT_CONFIG_KEY_0=core.hooksPath", "-e", "GIT_CONFIG_VALUE_0=/dev/null",
+		"-e", "GIT_CONFIG_GLOBAL=/dev/null", "-e", "GIT_CONFIG_NOSYSTEM=1", "-e", "GIT_ALLOW_PROTOCOL=ssh",
+		"-e", "GIT_SSH_COMMAND=ssh -F /etc/ssh/ssh_config.d/00-ouroboric.conf", "-e", "DOLT_SSH_COMMAND=/bin/false",
+	}
 	vars := []string{
-		"-e", "HOME=/tmp", "-e", "BEADS_DIR=/data/.beads", "-e", "BEADS_ACTOR=Ada the agent", "-e", "BD_DISABLE_METRICS=1",
+		"-e", "HOME=/tmp", "-e", "BEADS_DIR=/data/.beads", "-e", "BEADS_ACTOR=Ada the agent",
 		"-e", "BD_NON_INTERACTIVE=1",
 	}
 	tail := []string{"-v", "/srv/t:/data:z", "-w", "/data", "--entrypoint", "bd", testImage, "--json", "list"}
-	offline := []string{"--network", "none"}
-	online := []string{
-		"-v", "/run/a.sock:/agent.sock", "-e", "SSH_AUTH_SOCK=/agent.sock",
-		"-e", "GIT_SSH_COMMAND=ssh -o ControlMaster=auto -o ControlPath=/tmp/cm-%C -o ControlPersist=60",
-		// The sync runs no hooks, and git sees no repository but the one that bd names.
-		"-e", "GIT_DIR=/dev/null", "-e", "BD_NO_HOOKS=1",
-		"-e", "GIT_CONFIG_COUNT=1", "-e", "GIT_CONFIG_KEY_0=core.hooksPath", "-e", "GIT_CONFIG_VALUE_0=/dev/null",
-	}
+	offline := append([]string{"--network", "none"}, bdVars...)
+	online := append([]string{"-v", "/run/a.sock:/agent.sock", "-e", "SSH_AUTH_SOCK=/agent.sock"}, bdVars...)
 	for _, tc := range []struct {
 		sh    shape
 		stdin bool

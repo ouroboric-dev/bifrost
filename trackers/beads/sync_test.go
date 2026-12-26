@@ -3,6 +3,7 @@
 package beads
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -627,5 +628,17 @@ func TestNoPushBesideAContainerThatIsLeft(t *testing.T) {
 	const why = "a container could not be removed and may write still, so nothing was sent; "
 	if !w.marked(t) || !strings.HasPrefix(ans.NotSent, why) {
 		t.Errorf("not sent %q, files %v", ans.NotSent, w.files(t))
+	}
+}
+
+// checkRemote reads bd's own word "url" by its exact case: Go would otherwise match a struct field of another case
+// when the exact one is missing, and a remote whose only key is spelled differently must not count as the setting's.
+func TestCheckRemoteReadsTheExactCase(t *testing.T) {
+	var remotes []map[string]any
+	if err := json.Unmarshal([]byte(`[{"URL":"git+ssh://git@example.org/org/tracker.git"}]`), &remotes); err != nil {
+		t.Fatal(err)
+	}
+	if url, ok := remotes[0]["url"].(string); ok || url != "" {
+		t.Errorf("a key spelled URL was read as url: %q", url)
 	}
 }

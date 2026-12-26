@@ -24,8 +24,18 @@ const (
 	syncing              // the network and the agent's socket
 )
 
-// sshCommand makes the git calls of one container share one SSH connection, whose control socket lies on no mount.
-const sshCommand = "ssh -o ControlMaster=auto -o ControlPath=/tmp/cm-%C -o ControlPersist=60"
+// bdHardening is set on every bd container, in both shapes: it runs no hook, uses the image's own git and ssh settings
+// and sends no usage event. One list, so the shapes cannot drift apart.
+var bdHardening = []string{
+	"-e", "GIT_DIR=/dev/null", "-e", "BD_NO_HOOKS=1", "-e", "BD_DISABLE_METRICS=1", "-e", "DOLT_METRICS_DISABLED=1",
+	"-e", "GIT_CONFIG_COUNT=1", "-e", "GIT_CONFIG_KEY_0=core.hooksPath", "-e", "GIT_CONFIG_VALUE_0=/dev/null",
+	"-e", "GIT_CONFIG_GLOBAL=/dev/null", "-e", "GIT_CONFIG_NOSYSTEM=1", "-e", "GIT_ALLOW_PROTOCOL=ssh",
+	"-e", "GIT_SSH_COMMAND=" + sshCommand, "-e", "DOLT_SSH_COMMAND=/bin/false",
+}
+
+// sshCommand makes the git calls of one container share one SSH connection, whose control socket lies on no mount,
+// and reads only the image's own ssh config.
+const sshCommand = "ssh -F /etc/ssh/ssh_config.d/00-ouroboric.conf"
 
 // limits are the shares of the time of one request; tests shorten them. ygg ends an adapter at 60 seconds.
 var limits = struct{ lock, checks, pull, work, push, remove, beforeWork, beforeWrite, alone time.Duration }{
@@ -55,16 +65,13 @@ func containerArgs(s settings, scope string, sh shape, name string, stdin bool, 
 		args = append(args, "--timeout", strconv.Itoa(limit))
 	}
 	if sh == syncing {
-		args = append(args, "-v", s.socket+":/agent.sock", "-e", "SSH_AUTH_SOCK=/agent.sock",
-			"-e", "GIT_SSH_COMMAND="+sshCommand,
-			// The sync runs no hooks, and git sees no repository but the one that bd names.
-			"-e", "GIT_DIR=/dev/null", "-e", "BD_NO_HOOKS=1",
-			"-e", "GIT_CONFIG_COUNT=1", "-e", "GIT_CONFIG_KEY_0=core.hooksPath", "-e", "GIT_CONFIG_VALUE_0=/dev/null")
+		args = append(args, "-v", s.socket+":/agent.sock", "-e", "SSH_AUTH_SOCK=/agent.sock")
 	} else {
 		args = append(args, "--network", "none")
 	}
+	args = append(args, bdHardening...)
 	args = append(args, "-e", "HOME=/tmp", "-e", "BEADS_DIR=/data/.beads", "-e", "BEADS_ACTOR="+s.actor,
-		"-e", "BD_DISABLE_METRICS=1", "-e", "BD_NON_INTERACTIVE=1",
+		"-e", "BD_NON_INTERACTIVE=1",
 		"-v", scope+":/data:z", "-w", "/data", "--entrypoint", "bd", s.image)
 	return append(args, bd...)
 }

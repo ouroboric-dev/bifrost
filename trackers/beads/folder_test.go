@@ -44,6 +44,7 @@ func TestTheFilesOfBeadsThatASyncRunsWith(t *testing.T) {
 		"another backend":   {"metadata.json", `{"backend":"postgres"}`, "sets backend"},
 		"another case":      {"metadata.json", `{"Dolt_Mode":"server"}`, "sets Dolt_Mode"},
 		"a path":            {"metadata.json", `{"dolt_database":"../x"}`, "sets dolt_database"},
+		"the cache's name":  {"metadata.json", `{"database":"` + cacheName + `"}`, "sets database"},
 		"no object":         {"metadata.json", `[]`, "cannot be read"},
 	}
 	beads := func(w *syncWorld, name string) string { return filepath.Join(w.scope, ".beads", name) }
@@ -69,6 +70,23 @@ func TestTheFilesOfBeadsThatASyncRunsWith(t *testing.T) {
 			}
 		})
 	}
+	// A folder without metadata.json is refused with a plain message, not "bd did not answer in time".
+	t.Run("no metadata.json", func(t *testing.T) {
+		w := newSyncWorld(t)
+		if err := os.Remove(beads(w, "metadata.json")); err != nil {
+			t.Fatal(err)
+		}
+		wantRefusal(t, w.ask(t, moveReq("", "closed")), gungnir.TrackerErrorUnreachable,
+			"nothing is synced: .beads/metadata.json is not there; a person can change or remove it"+nothing)
+	})
+	// A key set in the database's own Dolt config refuses a sync, the same as one set in config.yaml or metadata.json.
+	t.Run("a dolt config", func(t *testing.T) {
+		w := newSyncWorld(t)
+		mkdir(t, filepath.Join(w.scope, ".beads", "embeddeddolt", "data", ".dolt"))
+		tell(t, filepath.Join(w.scope, ".beads", "embeddeddolt", "data", ".dolt"), "config.json", `{"metrics.host":"example.net"}`)
+		wantRefusal(t, w.ask(t, moveReq("", "closed")), gungnir.TrackerErrorUnreachable,
+			"nothing is synced: .beads/embeddeddolt/data/.dolt/config.json sets metrics.host; a person can change or remove it"+nothing)
+	})
 	// The work runs between the pull and the push.
 	t.Run("before the push", func(t *testing.T) {
 		w := newSyncWorld(t)

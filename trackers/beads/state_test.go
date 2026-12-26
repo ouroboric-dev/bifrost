@@ -72,7 +72,7 @@ func TestStateFolder(t *testing.T) {
 	if got := entries(t, w.scope); !slices.Equal(got, []string{".beads"}) {
 		t.Errorf("the scope folder holds %v", got)
 	}
-	if got := entries(t, w.scope+"/.beads"); !slices.Equal(got, []string{"fakebd-calls.jsonl", "fakebd.json"}) {
+	if got := entries(t, w.scope+"/.beads"); !slices.Equal(got, []string{"fakebd-calls.jsonl", "fakebd.json", "metadata.json"}) {
 		t.Errorf("the database folder holds %v", got)
 	}
 	if got := entries(t, root+"/xdg"); len(got) != 0 {

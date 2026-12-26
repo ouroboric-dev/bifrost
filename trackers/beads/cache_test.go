@@ -229,3 +229,43 @@ func TestAGitCacheThatGitDidNotWrite(t *testing.T) {
 		wantSteps(t, w.steps(t), list, "sync: dolt pull", "plain: --json show", "plain: --json update")
 	})
 }
+
+// The cache begins only right after a .dolt folder: a database named like the cache cannot stand in for it, nor can a
+// repeated name further inside confuse where it starts.
+func TestCacheIndexIsAnchored(t *testing.T) {
+	for _, tc := range []struct {
+		rel  string
+		want int
+	}{
+		{".beads/embeddeddolt/data/.dolt/git-remote-cache/aa/repo.git/config", 4},
+		{".beads/embeddeddolt/" + cacheName + "/.dolt/git-remote-cache/aa/repo.git/config", 4},
+		{".beads/embeddeddolt/" + cacheName + "/.dolt/noms/manifest", -1},
+		{".beads/embeddeddolt/data/.dolt/noms/manifest", -1},
+		{cacheName, -1},
+	} {
+		if got := cacheIndex(strings.Split(tc.rel, "/")); got != tc.want {
+			t.Errorf("%s: got %d, want %d", tc.rel, got, tc.want)
+		}
+	}
+}
+
+// A file that Dolt's own storage makes and removes, outside the cache, does not refuse a healthy sync when it
+// vanishes; a missing file that matters still does, through its own check.
+func TestAVanishedFileOutsideTheCacheIsNotMissing(t *testing.T) {
+	w := newSyncWorld(t)
+	w.cache(t)
+	// Dolt's own noms storage, elsewhere in the database, outside the cache this check looks at.
+	noms := filepath.Join(w.scope, ".beads/embeddeddolt/beads/.dolt/noms")
+	mkdir(t, noms)
+	tell(t, noms, "manifest", "a Dolt file that this check does not read\n")
+	if err := os.Remove(filepath.Join(noms, "manifest")); err != nil {
+		t.Fatal(err)
+	}
+	// The folder vanishing too, as Dolt's garbage collection can do, is also not missing.
+	if err := os.RemoveAll(noms); err != nil {
+		t.Fatal(err)
+	}
+	if ans := w.ask(t, moveReq("", "closed")); ans.Error != nil || ans.NotSent != "" {
+		t.Errorf("%+v, not sent %q", ans.Error, ans.NotSent)
+	}
+}

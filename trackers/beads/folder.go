@@ -36,17 +36,53 @@ func (r *runner) checkBeads() string {
 			return refuse(name, "is there")
 		}
 	}
-	for name, judge := range map[string]func([]byte) string{"config.yaml": r.judgeConfig, "metadata.json": judgeMetadata} {
+	for _, name := range []string{"config.yaml", "metadata.json"} {
 		data, there, ok := readBeadsFile(filepath.Join(r.s.dir, ".beads", name))
 		switch {
+		case name == "metadata.json" && !there:
+			return refuse(name, "is not there")
 		case !there:
 		case !ok:
 			return refuse(name, "cannot be read")
-		default:
-			if why := judge(data); why != "" {
+		case name == "config.yaml":
+			if why := r.judgeConfig(data); why != "" {
 				return refuse(name, why)
 			}
+		default:
+			db, why := judgeMetadata(data)
+			if why != "" {
+				return refuse(name, why)
+			}
+			if why := r.checkDoltConfig(db); why != "" {
+				return why
+			}
 		}
+	}
+	return ""
+}
+
+// checkDoltConfig reads <db>/.dolt/config.json, the database's own Dolt settings, which hold metrics.host when a pull
+// has run: a sync never reads a value from it. It returns "", or why no sync may run.
+func (r *runner) checkDoltConfig(db string) string {
+	path := filepath.Join(".beads", "embeddeddolt", db, ".dolt", "config.json")
+	data, there, ok := readBeadsFile(filepath.Join(r.s.dir, path))
+	switch {
+	case !there:
+		return ""
+	case !ok:
+		return "nothing is synced: " + path + " cannot be read; a person can change or remove it"
+	}
+	var keys map[string]any
+	if json.Unmarshal(data, &keys) != nil {
+		return "nothing is synced: " + path + " cannot be read; a person can change or remove it"
+	}
+	names := make([]string, 0, len(keys))
+	for k := range keys {
+		names = append(names, k)
+	}
+	slices.Sort(names)
+	if len(names) > 0 {
+		return "nothing is synced: " + path + " sets " + printable(names[0]) + "; a person can change or remove it"
 	}
 	return ""
 }
@@ -110,25 +146,29 @@ func unquoted(value string) string {
 	return value
 }
 
-// judgeMetadata takes the keys of metadata.json of a database that bd opens itself, in the folder. It returns "", or
-// what the file does.
-func judgeMetadata(data []byte) string {
+// judgeMetadata takes the keys of metadata.json of a database that bd opens itself, in the folder. It returns the
+// database's name (for checkDoltConfig) and "", or "" and what the file does.
+func judgeMetadata(data []byte) (db, why string) {
 	var keys map[string]any
 	if json.Unmarshal(data, &keys) != nil || keys == nil {
-		return "cannot be read"
+		return "", "cannot be read"
 	}
 	names := make([]string, 0, len(keys))
 	for k := range keys {
 		names = append(names, k)
 	}
 	slices.Sort(names)
+	db = "data"
 	for _, k := range names {
 		text, isText := keys[k].(string)
 		_, isNumber := keys[k].(float64)
 		var ok bool
 		switch k {
 		case "database", "dolt_database":
-			ok = isText && (text == "" || plainName.MatchString(text))
+			ok = isText && (text == "" || (plainName.MatchString(text) && text != cacheName))
+			if ok && text != "" {
+				db = text
+			}
 		case "backend":
 			ok = isText && (text == "" || text == "dolt")
 		case "dolt_mode":
@@ -139,8 +179,8 @@ func judgeMetadata(data []byte) string {
 			ok = isNumber
 		}
 		if !ok {
-			return "sets " + printable(k)
+			return "", "sets " + printable(k)
 		}
 	}
-	return ""
+	return db, ""
 }

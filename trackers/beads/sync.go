@@ -137,13 +137,17 @@ func (r *runner) checkRemote() *bdFailure {
 	if res.fail != nil {
 		return &bdFailure{msg: oneLine("the database's remotes cannot be asked: " + scrub(res.fail.msg))}
 	}
-	var remotes []struct {
-		URL string `json:"url"`
-	}
+	// A map, not a struct: Go matches a struct field to a JSON key of another case when the exact one is missing, and
+	// the key here is bd's own word, never one this adapter should read loosely.
+	var remotes []map[string]any
 	if json.Unmarshal(res.stdout, &remotes) != nil {
 		return &bdFailure{msg: "bd dolt remote list answered output this adapter cannot read"}
 	}
-	if len(remotes) != 1 || remotes[0].URL != r.s.remote {
+	if len(remotes) != 1 {
+		return &bdFailure{msg: "the database's remote is not the one that the setting remote names"}
+	}
+	url, _ := remotes[0]["url"].(string)
+	if url != r.s.remote {
 		return &bdFailure{msg: "the database's remote is not the one that the setting remote names"}
 	}
 	return nil

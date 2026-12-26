@@ -3,6 +3,7 @@
 package beads
 
 import (
+	"errors"
 	"io"
 	"io/fs"
 	"os"
@@ -16,6 +17,17 @@ import (
 // cacheName is the folder below a database in which Dolt keeps the git repositories that it syncs through. A sync runs
 // only when that folder is as git writes it.
 const cacheName = "git-remote-cache"
+
+// cacheIndex finds where the cache begins in parts, right after a .dolt folder: Dolt always makes it there, so a
+// database named like the cache cannot stand in for it. -1 when there is none.
+func cacheIndex(parts []string) int {
+	for i, p := range parts {
+		if p == cacheName && i > 0 && parts[i-1] == ".dolt" {
+			return i
+		}
+	}
+	return -1
+}
 
 // maxGitConfig is far above what git writes in such a repository.
 const maxGitConfig = 4 << 10
@@ -31,12 +43,20 @@ func (r *runner) checkCache() string {
 	return r.checkBeads()
 }
 
-// checkFiles looks for the git caches and for links.
+// checkFiles looks for the git caches and for links. Dolt's own storage, below the database and outside the cache,
+// makes and removes a file of its own as it runs; one that vanishes during the walk is not missing.
 func (r *runner) checkFiles() string {
 	var found string // what is not as git writes it
 	err := filepath.WalkDir(r.s.dir, func(path string, d fs.DirEntry, err error) error {
 		rel := strings.TrimPrefix(path, r.s.dir+string(filepath.Separator))
-		if err != nil || !r.asGitWrites(path, rel, d) {
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) && cacheIndex(strings.Split(rel, "/")) < 0 {
+				return nil
+			}
+			found = rel
+			return fs.SkipAll
+		}
+		if !r.asGitWrites(path, rel, d) {
 			found = rel
 			return fs.SkipAll
 		}
@@ -46,7 +66,7 @@ func (r *runner) checkFiles() string {
 		return ""
 	}
 	parts := strings.Split(found, "/")
-	i := slices.Index(parts, cacheName)
+	i := cacheIndex(parts)
 	if len(parts) > 0 && parts[0] == ".beads" && isLink(filepath.Join(r.s.dir, found)) && i < 0 {
 		return "a link lies below .beads, so nothing is synced: " + printable(found) + "; a person can remove it"
 	}
@@ -61,7 +81,7 @@ func (r *runner) checkFiles() string {
 // cache, and refuses the other files through which git would take a setting, an object or a repository from elsewhere.
 func (r *runner) asGitWrites(path, rel string, d fs.DirEntry) bool {
 	parts := strings.Split(rel, "/")
-	i := slices.Index(parts, cacheName)
+	i := cacheIndex(parts)
 	switch {
 	case d.Type()&fs.ModeSymlink != 0 && (parts[0] == ".beads" || i >= 0):
 		return false // a folder of the database is where it seems to be
