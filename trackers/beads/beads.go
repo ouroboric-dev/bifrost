@@ -42,10 +42,6 @@ func Handle(req gungnir.TrackerRequest) gungnir.TrackerAnswer {
 			if err != nil {
 				return refuse(ans, gungnir.TrackerErrorInvalid, oneLine(err.Error()))
 			}
-			if parsed.sync {
-				return refuse(ans, gungnir.TrackerErrorUnsupported,
-					"this adapter does not sync yet; set the setting sync to no")
-			}
 			s = parsed
 		}
 		return newRunner(req.Target.Scope, s).operate(ans, req)
@@ -55,17 +51,37 @@ func Handle(req gungnir.TrackerRequest) gungnir.TrackerAnswer {
 
 // operate answers a request whose op is one of an item, in the way that the runner's settings name.
 func (r *runner) operate(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest) gungnir.TrackerAnswer {
+	return r.say(r.one(ans, req))
+}
+
+// one does the operation itself.
+func (r *runner) one(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest) gungnir.TrackerAnswer {
 	switch req.Op {
 	case gungnir.TrackerOpGet:
-		return get(ans, req, r)
+		return r.reading(ans, req, get)
 	case gungnir.TrackerOpList:
-		return list(ans, req, r)
+		return r.reading(ans, req, list)
 	case gungnir.TrackerOpAdd:
 		return r.told(add(ans, req, r))
 	case gungnir.TrackerOpUpdate:
 		return r.told(update(ans, req, r))
 	}
 	return r.told(remove(ans, req, r))
+}
+
+// reading answers a get or a list, with a sync before it where the entry syncs and the copy wants one.
+func (r *runner) reading(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest,
+	do func(gungnir.TrackerAnswer, gungnir.TrackerRequest, *runner) gungnir.TrackerAnswer,
+) gungnir.TrackerAnswer {
+	if !r.s.sync {
+		return do(ans, req, r)
+	}
+	stale, asOf := r.beforeRead()
+	ans = do(ans, req, r)
+	if ans.Error == nil {
+		ans.Stale, ans.AsOf = stale, asOf
+	}
+	return ans
 }
 
 func refuse(ans gungnir.TrackerAnswer, kind gungnir.TrackerErrorKind, msg string) gungnir.TrackerAnswer {

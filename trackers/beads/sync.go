@@ -22,7 +22,7 @@ func syncTotal() time.Duration {
 
 const (
 	nothing = "; nothing was written"
-	unsent  = "; the change is safe on this machine; the next operation tries again, and bifrost-beads sync sends it now"
+	unsent  = "; the change is safe on this machine; the next operation tries again"
 	// earlierUnsent is said by a request that wrote nothing of its own.
 	earlierUnsent = "; an earlier change is safe on this machine and was not sent yet; the next operation tries again"
 )
@@ -44,29 +44,51 @@ func (r *runner) change(ans gungnir.TrackerAnswer, do func() gungnir.TrackerAnsw
 	r.state = st
 	unlock, err := st.lock(r.deadline(limits.lock))
 	if err != nil {
-		return refuse(ans, gungnir.TrackerErrorUnreachable, oneLine(err.Error()+nothing))
+		r.why = oneLine(err.Error())
+		return refuse(ans, gungnir.TrackerErrorUnreachable, r.why+nothing)
 	}
 	defer unlock()
 	if fail := r.pull(); fail != nil {
+		r.why = strings.Replace(fail.msg, nothing, "", 1)
 		return refuse(ans, gungnir.TrackerErrorUnreachable, fail.msg)
 	}
 	if syncTotal()-now().Sub(r.began) < limits.beforeWork {
+		r.why = "too little time was left to send it"
 		return refuse(ans, gungnir.TrackerErrorUnreachable, "too little time is left for the change"+nothing)
 	}
 	ans = do()
 	// The mark, and not what do did: it sends an older change too, also when this one was refused.
 	if st.marked() {
-		why := "a container could not be removed and may write still, so nothing was sent"
+		r.why = "a container could not be removed and may write still, so nothing was sent"
 		if !r.stuck {
-			why = r.push()
+			r.why = r.push()
 		}
-		switch {
-		case why == "":
-		case r.wrote:
-			ans.NotSent = why + unsent
-		default:
-			ans.NotSent = why + earlierUnsent
-		}
+		r.synced = r.why == ""
+	}
+	return ans
+}
+
+// say sets not_sent, after the operation and in this place alone, for an answer that did not follow a sync that
+// succeeded: from the mark, or else from held. A mark that is made while the push runs is for the next sync.
+func (r *runner) say(ans gungnir.TrackerAnswer) gungnir.TrackerAnswer {
+	if r.state == nil || r.synced {
+		return ans
+	}
+	var says string
+	switch {
+	case r.state.marked() && r.wrote:
+		says = unsent
+	case r.state.marked():
+		says = earlierUnsent
+	case r.state.has("held"):
+		says = "; edits may be unsent"
+	default:
+		return ans
+	}
+	if r.why == "" {
+		ans.NotSent = strings.TrimPrefix(says, "; ")
+	} else {
+		ans.NotSent = r.why + says
 	}
 	return ans
 }

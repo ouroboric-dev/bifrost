@@ -233,28 +233,6 @@ func TestSettings(t *testing.T) {
 	}
 }
 
-// An entry that syncs is refused until the adapter can sync, so none seems to sync that does not.
-func TestAnEntryThatSyncsIsUnsupported(t *testing.T) {
-	dir := fakeEngine(t)
-	t.Setenv("PATH", dir)
-	_, _, scope := places(t)
-	for _, in := range []map[string]string{syncingContainer(), {"sync": "yes"}} {
-		for _, op := range []gungnir.TrackerOp{gungnir.TrackerOpGet, gungnir.TrackerOpList, gungnir.TrackerOpAdd, gungnir.TrackerOpUpdate, gungnir.TrackerOpDelete} {
-			ans := Handle(gungnir.TrackerRequest{
-				Version: 2, Op: op, Key: "bd-1", ID: "x", Title: "t",
-				Target: &gungnir.TrackerTarget{Scope: scope, Settings: in},
-			})
-			if ans.Error == nil || ans.Error.Kind != gungnir.TrackerErrorUnsupported ||
-				ans.Error.Message != "this adapter does not sync yet; set the setting sync to no" {
-				t.Errorf("%s: got %+v", op, ans.Error)
-			}
-		}
-	}
-	if len(podmanCalls(t, dir)) != 0 || len(readCallsIfAny(t, scope)) != 0 {
-		t.Error("a program ran")
-	}
-}
-
 func TestPlaces(t *testing.T) {
 	dir := fakeEngine(t)
 	t.Setenv("PATH", dir)

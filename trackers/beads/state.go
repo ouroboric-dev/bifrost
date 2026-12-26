@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -171,6 +172,23 @@ func (s *state) sent() error {
 		return nil
 	}
 	return err
+}
+
+// lastPull is the record of the last pull: "" where there is none, and "?" where it holds nothing that can be read.
+func (s *state) lastPull() string {
+	f, err := s.open("last-pull", os.O_RDONLY)
+	if errors.Is(err, fs.ErrNotExist) {
+		return ""
+	}
+	if err != nil {
+		return "?"
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, 64))
+	if text := strings.TrimSpace(string(data)); err == nil && text != "" {
+		return text
+	}
+	return "?"
 }
 
 // writeTime writes a time to a new file that is then renamed over name.
