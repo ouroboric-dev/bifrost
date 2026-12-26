@@ -30,9 +30,18 @@ var StepLimit = time.Minute
 // socket, and a program that is killed cannot remove it. Tests shorten it.
 var BootstrapLimit = 10 * time.Minute
 
+// ScriptInterface is the number that "bifrost-beads version" prints. It goes up when a script would need a newer
+// program.
+const ScriptInterface = 1
+
+// The exit codes of the program's own. bd's own pass through, and podman's 125 to 127 for a container that failed.
 const (
-	// refusedCode is the exit code of every refusal of the program itself, as podman's for a container it did not start.
-	refusedCode = 125
+	// refusedCode says that the program refused, and what was asked for did not start.
+	refusedCode = 120
+	// limitCode says that the command was ended at its --limit, as timeout(1) says it.
+	limitCode = 124
+	// failedCode says that the program failed after what was asked for had started.
+	failedCode = 125
 	// defaultWait is how long a command waits for the lock.
 	defaultWait = 60 * time.Second
 )
@@ -47,7 +56,10 @@ type command struct {
 	hold, release bool // of mark
 	first         bool // of sync: the remote holds no tracker yet, and the person says to send this database to it
 
-	limit int // of the container that pass starts; 0 is none
+	limit  int           // of the container that pass starts; 0 is none
+	cutoff time.Duration // of bd --limit: the engine and this program both end the command then; 0 is none
+
+	started bool // what was asked for has started: a failure from here on is no refusal
 
 	r              *runner
 	stdin          io.Reader
@@ -56,16 +68,25 @@ type command struct {
 
 // Script serves a person and their scripts, and returns the exit code.
 func Script(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	// Before anything else: a script asks which program it has, and it reads and starts nothing.
+	if len(args) == 1 && args[0] == "version" {
+		_, _ = fmt.Fprintf(stdout, "bifrost-beads %d\n", ScriptInterface)
+		return 0
+	}
+	code := refusedCode
 	c, err := parseCommand(args)
 	if err == nil {
 		c.stdin, c.stdout, c.stderr = stdin, stdout, stderr
-		var code int
-		if code, err = c.do(); err == nil {
-			return code
+		var passed int
+		if passed, err = c.do(); err == nil {
+			return passed
+		}
+		if c.started {
+			code = failedCode
 		}
 	}
 	_, _ = fmt.Fprintf(stderr, "bifrost-beads: %s\n", oneLine(err.Error()))
-	return refusedCode
+	return code
 }
 
 // collected is the values of --set. It takes every value, since the flag package repeats one that is not taken, and a
@@ -81,22 +102,25 @@ func parseCommand(args []string) (*command, error) {
 	f.SetOutput(io.Discard)
 	var scope string
 	var sets collected
-	wait := int(defaultWait / time.Second)
+	wait, limit := int(defaultWait/time.Second), 0
 	f.StringVar(&scope, "scope", "", "")
 	f.Var(&sets, "set", "")
 	switch c.name {
 	case "bd":
 		f.BoolVar(&c.changes, "changes", false, "")
+		f.IntVar(&limit, "limit", 0, "")
 		f.IntVar(&wait, "wait", wait, "")
 	case "sync":
 		f.IntVar(&wait, "wait", wait, "")
 		f.BoolVar(&c.first, "first", false, "")
 	case "bootstrap", "status":
+	case "version":
+		return nil, errors.New("version takes no argument")
 	case "mark":
 		f.BoolVar(&c.hold, "hold", false, "")
 		f.BoolVar(&c.release, "release", false, "")
 	default:
-		return nil, errors.New("the commands are bd, sync, bootstrap, status and mark")
+		return nil, errors.New("the commands are bd, sync, bootstrap, status, mark and version")
 	}
 	if err := f.Parse(args[1:]); err != nil {
 		return nil, err
@@ -124,6 +148,11 @@ func parseCommand(args []string) (*command, error) {
 		return nil, errors.New("--wait takes a number of seconds")
 	}
 	c.wait = time.Duration(wait) * time.Second
+	if limit < 0 {
+		return nil, errors.New("--limit takes a number of seconds")
+	}
+	c.cutoff = time.Duration(limit) * time.Second
+	c.limit = limit
 
 	in := map[string]string{}
 	for _, set := range sets {
@@ -470,6 +499,7 @@ func (c *command) pullAndPush() (int, error) {
 	}
 	quiet := r.base()
 	why := ""
+	c.started = true
 	fail := r.fetch()
 	switch {
 	// Only the person who says --first decides that a remote with nothing on it is to be filled.
@@ -560,17 +590,47 @@ func (c *command) pass(sh shape) (int, error) {
 		cmd.Stdin = c.stdin
 	}
 	cmd.Stdout, cmd.Stderr = c.stdout, c.stderr
-	code, signalled, err := follow(cmd)
+	var end func()
+	if c.cutoff > 0 && name == "" {
+		// A group of its own, so that the limit ends what bd started too.
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	}
+	removed := true
+	if c.cutoff > 0 {
+		end = func() {
+			if name == "" {
+				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+				return
+			}
+			// Ending podman does not end its container.
+			removed = r.remove(name)
+			_ = cmd.Process.Kill()
+		}
+	}
+	began := time.Now()
+	code, signalled, err := follow(cmd, c.cutoff, end)
+	c.started = c.started || cmd.Process != nil
+	// The engine may have ended the container before this program did: the time says that it was the limit.
+	cut := c.cutoff > 0 && (code != 0 || err != nil) && time.Since(began) >= c.cutoff
 	// Ending podman by a signal does not end its container.
-	if signalled && name != "" && !r.remove(name) {
+	if signalled && !cut && name != "" {
+		removed = r.remove(name)
+	}
+	if !removed {
 		_, _ = fmt.Fprintf(c.stderr, "bifrost-beads: the container %s could not be removed\n", name)
+	}
+	if cut {
+		_, _ = fmt.Fprintf(c.stderr, "bifrost-beads: bd ran past its limit of %d s and was ended; what it changed may stand\n",
+			int(c.cutoff/time.Second))
+		return limitCode, nil
 	}
 	return code, err
 }
 
-// follow runs cmd to its end. The program lives through a signal that would end it, and hands it to cmd, so that what
-// follows the command is still done. The code of a command that a signal ended is 128 and the signal's number.
-func follow(cmd *exec.Cmd) (code int, signalled bool, err error) {
+// follow runs cmd to its end, and calls end after the time limit, where there is one. The program lives through a signal
+// that would end it, and hands it to cmd, so that what follows the command is still done. The code of a command that a
+// signal ended is 128 and the signal's number.
+func follow(cmd *exec.Cmd, limit time.Duration, end func()) (code int, signalled bool, err error) {
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	defer signal.Stop(signals)
@@ -579,9 +639,21 @@ func follow(cmd *exec.Cmd) (code int, signalled bool, err error) {
 	}
 	ended := make(chan error, 1)
 	go func() { ended <- cmd.Wait() }()
+	var after <-chan time.Time
+	if limit > 0 {
+		timer := time.NewTimer(limit)
+		defer timer.Stop()
+		after = timer.C
+	}
 	for {
 		select {
+		case <-after:
+			end()
 		case s := <-signals:
+			if number, ok := s.(syscall.Signal); ok && cmd.SysProcAttr != nil && cmd.SysProcAttr.Setpgid {
+				_ = syscall.Kill(-cmd.Process.Pid, number)
+				continue
+			}
 			_ = cmd.Process.Signal(s)
 		case err := <-ended:
 			var exit *exec.ExitError

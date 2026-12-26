@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/ouroboric-dev/bifrost/trackers/beads"
@@ -605,7 +607,7 @@ func TestScriptBootstrap(t *testing.T) {
 
 	// A folder that has a .beads is refused.
 	code, out, errb := boot()
-	if code != 125 || out != "" || !strings.HasPrefix(errb, "bifrost-beads: ") || strings.Count(errb, "\n") != 1 {
+	if code != 120 || out != "" || !strings.HasPrefix(errb, "bifrost-beads: ") || strings.Count(errb, "\n") != 1 {
 		t.Errorf("code %d, out %q, err %q", code, out, errb)
 	}
 	if got := w.runs(t); len(got) != 0 {
@@ -638,11 +640,11 @@ func TestScriptBootstrap(t *testing.T) {
 	}
 }
 
-// oneRefusal wants a refusal of the program itself: exit code 125, one line that holds want, and no container.
+// oneRefusal wants a refusal of the program itself before anything started: exit code 120, one line that holds want, and no container.
 func (w *world) oneRefusal(t *testing.T, args []string, want string) {
 	t.Helper()
 	code, out, errb := script(args, "")
-	if code != 125 || out != "" || !strings.HasPrefix(errb, "bifrost-beads: ") || strings.Count(errb, "\n") != 1 ||
+	if code != 120 || out != "" || !strings.HasPrefix(errb, "bifrost-beads: ") || strings.Count(errb, "\n") != 1 ||
 		!strings.Contains(errb, want) {
 		t.Errorf("%q: code %d, out %q, err %q, want %q", args, code, out, errb, want)
 	}
@@ -801,7 +803,7 @@ func TestScriptRefusals(t *testing.T) {
 	// What a sync does not run with is refused before the pull.
 	write(t, w.scope+"/.beads/.env", "BD_X=1\n")
 	code, _, errb := script(w.args("sync"), "")
-	if code != 125 || !strings.Contains(errb, ".beads/.env is there") {
+	if code != 120 || !strings.Contains(errb, ".beads/.env is there") {
 		t.Errorf("code %d, err %q", code, errb)
 	}
 	for _, run := range w.runs(t) {
@@ -956,7 +958,7 @@ func TestScriptSyncFirst(t *testing.T) {
 	// The same checks as sync: another remote stops it before any pull.
 	w.db(t, map[string]any{"pull": map[string]any{"code": 1, "say": saysNoData}, "remotes": []any{}})
 	code, _, errb = sync("--first")
-	if code != 125 || errb != "bifrost-beads: the database's remote is not the one that the setting remote names\n" || pushed(t) {
+	if code != 120 || errb != "bifrost-beads: the database's remote is not the one that the setting remote names\n" || pushed(t) {
 		t.Errorf("code %d, err %q", code, errb)
 	}
 	// The host way takes the same command.
@@ -976,4 +978,107 @@ func TestScriptSyncFirst(t *testing.T) {
 	}
 
 	w.oneRefusal(t, w.args("status", "--first"), "flag provided but not defined: -first")
+}
+
+func TestScriptVersion(t *testing.T) {
+	w := newWorld(t)
+	// It needs no scope folder, no setting and no engine, and reads no input.
+	t.Setenv("CONTAINER_HOST", "")
+	t.Setenv("HOME", "")
+	var out, errb bytes.Buffer
+	code := beads.Script([]string{"version"}, iotest.ErrReader(errors.New("standard input was read")), &out, &errb)
+	if code != 0 || out.String() != "bifrost-beads 1\n" || errb.String() != "" {
+		t.Errorf("code %d, out %q, err %q", code, out.String(), errb.String())
+	}
+	if got := w.runs(t); len(got) != 0 {
+		t.Errorf("containers %q", got)
+	}
+	w.oneRefusal(t, []string{"version", "x"}, "version takes no argument")
+}
+
+func TestScriptBdLimit(t *testing.T) {
+	const ended = "bifrost-beads: bd ran past its limit of 1 s and was ended; what it changed may stand\n"
+	w := newWorld(t)
+	bd := func(limit string, args ...string) (int, string, time.Duration) {
+		start := time.Now()
+		code, _, errb := script(w.args("bd", append([]string{"--limit", limit, "--"}, args...)...), "")
+		return code, errb, time.Since(start)
+	}
+	calls := func(t *testing.T) string {
+		t.Helper()
+		data, err := os.ReadFile(w.dir + "/calls.jsonl")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+
+	// Within the limit nothing differs, and the engine gets the limit too.
+	code, errb, _ := bd("30", "--json", "list")
+	if code != 0 || errb != "" {
+		t.Fatalf("code %d, err %q", code, errb)
+	}
+	if got := w.runs(t); len(got) != 1 || got[0][slices.Index(got[0], "--timeout")+1] != "30" {
+		t.Errorf("containers %q", got)
+	}
+	code, _, _ = script(w.args("bd", "--", "--json", "list"), "")
+	if got := w.runs(t); code != 0 || len(got) != 1 || slices.Contains(got[0], "--timeout") {
+		t.Errorf("with no --limit: code %d, containers %q", code, got)
+	}
+
+	// The program ends the command and removes the container.
+	write(t, w.dir+"/wait-run", "20s")
+	code, errb, took := bd("1", "list")
+	if code != 124 || errb != ended || took > 8*time.Second {
+		t.Errorf("code %d, err %q, took %s", code, errb, took)
+	}
+	if got := calls(t); !strings.Contains(got, `["rm","-f","-t","0","oj-bd-`) {
+		t.Errorf("no container removed: %s", got)
+	}
+	w.runs(t)
+
+	// The engine ends it first: the code says the limit, not the engine's own.
+	write(t, w.dir+"/wait-run", "1100ms")
+	write(t, w.dir+"/fail-run", "137\n")
+	if code, errb, _ := bd("1", "list"); code != 124 || errb != ended {
+		t.Errorf("code %d, err %q", code, errb)
+	}
+	// A failure before the limit is bd's own.
+	if err := os.Remove(w.dir + "/wait-run"); err != nil {
+		t.Fatal(err)
+	}
+	if code, errb, _ := bd("30", "list"); code != 137 || strings.Contains(errb, "limit") {
+		t.Errorf("code %d, err %q", code, errb)
+	}
+	if err := os.Remove(w.dir + "/fail-run"); err != nil {
+		t.Fatal(err)
+	}
+	w.runs(t)
+
+	// The host way ends bd and all that it started.
+	if err := os.Symlink(w.dir+"/inside-bd", w.dir+"/bd"); err != nil {
+		t.Fatal(err)
+	}
+	w.db(t, map[string]any{"waits": map[string]string{"list": "20s"}})
+	start := time.Now()
+	code, _, errb = script([]string{"bd", "--scope", w.scope, "--limit", "1", "--", "--json", "list"}, "")
+	if took := time.Since(start); code != 124 || errb != ended || took > 8*time.Second {
+		t.Errorf("host: code %d, err %q, took %s", code, errb, took)
+	}
+
+	w.oneRefusal(t, w.args("bd", "--limit", "-1", "--", "list"), "--limit takes a number of seconds")
+	w.oneRefusal(t, w.args("sync", "--limit", "1"), "flag provided but not defined: -limit")
+}
+
+// A refusal before anything started has a code of its own; a failure after something started has podman's.
+func TestScriptTellsARefusalFromAFailure(t *testing.T) {
+	w := newWorld(t)
+	list := w.args("bd", "--", "list")
+	write(t, w.dir+"/image", "other")
+	w.oneRefusal(t, list, "is missing")
+	write(t, w.dir+"/image", testImage)
+	write(t, w.dir+"/fail-run", "125\nError: the engine did not start it")
+	if code, _, errb := script(list, ""); code != 125 || strings.HasPrefix(errb, "bifrost-beads: ") {
+		t.Errorf("podman's own failure: code %d, err %q", code, errb)
+	}
 }
