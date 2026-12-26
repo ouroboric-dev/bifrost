@@ -23,7 +23,7 @@ type state struct{ dir string }
 // flush writes what f holds to the disk; a test sets it.
 var flush = (*os.File).Sync
 
-var stateFiles = []string{"lock", "not-sent", "sending", "held", "last-pull", "last-sync"}
+var stateFiles = []string{"lock", "held-lock", "not-sent", "sending", "held", "last-pull", "last-sync"}
 
 // openState makes and checks the state folder of a scope folder whose links are resolved. It follows no link below
 // the state home, ~/.local/state; XDG_STATE_HOME is not read.
@@ -93,7 +93,15 @@ func (s *state) has(name string) bool {
 
 // lock takes the lock, alone or shared as how says (LOCK_EX, LOCK_SH), waiting until end, and returns what releases it.
 func (s *state) lock(end time.Time, how int) (func(), error) {
-	f, err := s.open("lock", os.O_CREATE|os.O_RDWR)
+	unlock, err := s.flock("lock", end, how)
+	if err == nil {
+		s.sweep()
+	}
+	return unlock, err
+}
+
+func (s *state) flock(name string, end time.Time, how int) (func(), error) {
+	f, err := s.open(name, os.O_CREATE|os.O_RDWR)
 	if err != nil {
 		return nil, fmt.Errorf("the lock cannot be taken: %w", err)
 	}
@@ -101,7 +109,6 @@ func (s *state) lock(end time.Time, how int) (func(), error) {
 		err := syscall.Flock(int(f.Fd()), how|syscall.LOCK_NB) //nolint:gosec // a descriptor
 		switch {
 		case err == nil:
-			s.sweep()
 			return func() { _ = f.Close() }, nil
 		case !errors.Is(err, syscall.EWOULDBLOCK):
 			_ = f.Close()
@@ -128,17 +135,32 @@ func (s *state) sweep() {
 func (s *state) mark() error { return s.create("not-sent") }
 
 // hold makes held, the mark of something that writes for as long as it is open.
-func (s *state) hold() error { return s.create("held") }
+func (s *state) hold() error {
+	unlock, err := s.flock("held-lock", time.Now().Add(holdWait), syscall.LOCK_EX)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return s.create("held")
+}
+
+// holdWait is how long a hold and a release wait for each other. Each is a few writes.
+const holdWait = 5 * time.Second
 
 // release says that what held was made for has ended: the mark first, so that only a sync that begins now clears it.
 func (s *state) release() error {
+	unlock, err := s.flock("held-lock", time.Now().Add(holdWait), syscall.LOCK_EX)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if !s.has("held") {
 		return nil
 	}
 	if err := s.mark(); err != nil {
 		return err
 	}
-	if err := os.Remove(filepath.Join(s.dir, "held")); err != nil {
+	if err := os.Remove(filepath.Join(s.dir, "held")); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	return s.flushDir()

@@ -488,3 +488,14 @@ func TestPlaces(t *testing.T) {
 		}
 	})
 }
+
+// A relative SSH_AUTH_SOCK names a socket too.
+func TestARelativeAgentSocketInTheScopeFolder(t *testing.T) {
+	root, _, scope := places(t)
+	t.Chdir(scope)
+	t.Setenv("SSH_AUTH_SOCK", "agent.sock")
+	_, err := parseSettings(scope, with(syncingContainer(), "socket", root+"/agent.sock"))
+	if err == nil || !strings.Contains(err.Error(), "may not hold the SSH agent's socket") {
+		t.Errorf("got %v", err)
+	}
+}

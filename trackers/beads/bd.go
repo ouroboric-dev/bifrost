@@ -89,6 +89,8 @@ type runner struct {
 	checkFailed *bdFailure
 	changed     bool // a command that writes has succeeded in a container, and was not undone
 
+	stop context.Context // ends what runs when it is done; nil is never
+
 	state  *state // of an entry that syncs
 	wrote  bool   // a command that writes was started
 	stuck  bool   // a container could not be removed, and may write still
@@ -118,6 +120,14 @@ func (r *runner) checksDeadline() time.Time {
 		r.checksEnd = r.deadline(limits.checks)
 	}
 	return r.checksEnd
+}
+
+// base is the context of what the runner starts.
+func (r *runner) base() context.Context {
+	if r.stop != nil {
+		return r.stop
+	}
+	return context.Background()
 }
 
 // bdRun is how one command of bd went.
@@ -178,7 +188,7 @@ func (r *runner) exec(end time.Time, sh shape, args []string) bdRun {
 	if r.s.container {
 		return r.container(end, sh, args)
 	}
-	ctx, cancel := context.WithDeadline(context.Background(), end)
+	ctx, cancel := context.WithDeadline(r.base(), end)
 	defer cancel()
 	var env []string
 	if sh == syncing && r.s.socket != "" {

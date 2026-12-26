@@ -150,7 +150,20 @@ func bootstrap() int {
 	if string(how) == "fail" {
 		return fail(1, "Error: could not clone")
 	}
-	if code := save(filepath.Join(dir, "fakebd.json"), database{Next: 1, Remotes: []remote{{"origin", url}}}); code != 0 {
+	// "write FILE" leaves a file in the copy, and "remote" gives it another remote.
+	if name, ok := strings.CutPrefix(string(how), "write "); ok {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			return fail(1, "Error: %v", err)
+		}
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			return fail(1, "Error: %v", err)
+		}
+	}
+	if string(how) == "remote" {
+		url += "x"
+	}
+	if code := save(filepath.Join(dir, "fakebd.json"), database{Next: 1, Remotes: []remote{{Name: "origin", URL: url}}}); code != 0 {
 		return code
 	}
 	if string(how) != "empty" {

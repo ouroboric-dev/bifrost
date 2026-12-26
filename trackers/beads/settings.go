@@ -283,8 +283,12 @@ func (s *settings) judgePlaces(scope string) error {
 // container that has the folder would then have the agent.
 func judgeAgent(scope, dir string) error {
 	socket := os.Getenv("SSH_AUTH_SOCK")
-	if !filepath.IsAbs(socket) {
+	if socket == "" {
 		return nil
+	}
+	socket, err := filepath.Abs(socket)
+	if err != nil {
+		return fmt.Errorf("the path of SSH_AUTH_SOCK cannot be resolved: %w", err)
 	}
 	real, via, err := resolve(socket)
 	if err != nil {

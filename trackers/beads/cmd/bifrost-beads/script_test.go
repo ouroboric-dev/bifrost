@@ -293,6 +293,37 @@ func TestScriptBd(t *testing.T) {
 	}
 }
 
+// A signal to sync ends its container before the lock is free.
+func TestScriptSyncEndedByASignal(t *testing.T) {
+	bin := built(t)
+	w := newWorld(t)
+	w.db(t, map[string]any{"pull": map[string]any{"wait": "20s"}})
+	write(t, w.dir+"/wait-rm", "1s")
+	cmd := exec.Command(bin, w.args("sync")...) //nolint:gosec // built above
+	var errb bytes.Buffer
+	cmd.Stderr = &errb
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if !w.started(t, `"pull"`) {
+		_ = cmd.Process.Kill()
+		return
+	}
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	if w.started(t, `["rm","-f"`) && !w.locked(t, syscall.LOCK_EX) {
+		t.Error("the lock is free before the container is removed")
+	}
+	_ = cmd.Wait()
+	if code := cmd.ProcessState.ExitCode(); code != 143 || !strings.HasPrefix(errb.String(), "not synced: a signal ended the sync") {
+		t.Errorf("code %d, err %q", code, errb.String())
+	}
+	if w.locked(t, syscall.LOCK_EX) || strings.Contains(string(errb.Bytes()), "could not be removed") {
+		t.Errorf("err %q", errb.String())
+	}
+}
+
 func TestScriptSync(t *testing.T) {
 	w := newWorld(t)
 	ran := func(t *testing.T) []string {
@@ -472,9 +503,14 @@ func TestScriptBootstrap(t *testing.T) {
 			t.Fatalf("%q: code %d, out %q, err %q", url, code, out, errb)
 		}
 		got := w.runs(t)
-		if len(got) != 1 || bdArgs(got[0]) != "bootstrap --yes" || !slices.Contains(got[0], "SSH_AUTH_SOCK=/agent.sock") ||
-			slices.Contains(got[0], "--network") {
+		// The clone, then the question which remotes the copy has, with no network.
+		if len(got) != 2 || bdArgs(got[0]) != "bootstrap --yes" || !slices.Contains(got[0], "SSH_AUTH_SOCK=/agent.sock") ||
+			slices.Contains(got[0], "--network") || bdArgs(got[1]) != "--json dolt remote list" || !slices.Contains(got[1], "--network") {
 			t.Fatalf("containers %q", got)
+		}
+		// A bootstrap that is killed cannot remove its container, which has the agent's socket.
+		if i := slices.Index(got[0], "--timeout"); i < 0 || got[0][i+1] != "600" {
+			t.Errorf("no limit of 600 seconds: %q", got[0])
 		}
 		mount := got[0][slices.Index(got[0], "-w")-1]
 		if !strings.HasPrefix(mount, w.scope+"/.bootstrap-") {
@@ -488,6 +524,62 @@ func TestScriptBootstrap(t *testing.T) {
 		}
 	}
 	w.sets[5] = "remote=" + testRemote
+
+	// What a killed bootstrap left is removed, and nothing that only looks like it.
+	empty(t)
+	outside := t.TempDir()
+	write(t, outside+"/keep", "")
+	for _, d := range []string{"/.bootstrap-123/.beads", "/.bootstrap-mine"} {
+		if err := os.MkdirAll(w.scope+d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(t, w.scope+"/.bootstrap-789", "")
+	if err := os.Symlink(outside, w.scope+"/.bootstrap-456"); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errb := boot(); code != 0 {
+		t.Fatalf("code %d, %q", code, errb)
+	}
+	if got := held(t); !slices.Equal(got, []string{".beads", ".bootstrap-456", ".bootstrap-789", ".bootstrap-mine"}) {
+		t.Errorf("the folder holds %v", got)
+	}
+	if _, err := os.Stat(outside + "/keep"); err != nil {
+		t.Error("a link was followed")
+	}
+	if err := os.Mkdir(w.scope+"/.bootstrap-321", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errb := script(w.args("sync"), ""); code != 0 || slices.Contains(held(t), ".bootstrap-321") {
+		t.Errorf("a sync left it: code %d, %q", code, errb)
+	}
+	w.runs(t)
+
+	// A copy that a sync would not run with is never moved into place.
+	for how, want := range map[string]string{
+		"remote":     "the database's remote is not the one that the setting remote names",
+		"write .env": ".beads/.env is there",
+		"write embeddeddolt/beads/.dolt/git-remote-cache/a/repo.git/commondir": "the git cache of the database is not as git writes it",
+	} {
+		empty(t)
+		write(t, w.dir+"/bootstrap", how)
+		code, _, errb := boot()
+		if code != 125 || !strings.Contains(errb, want) || !strings.Contains(errb, "the scope folder is as it was") {
+			t.Errorf("%s: code %d, err %q", how, code, errb)
+		}
+		if len(held(t)) != 0 || w.has("last-sync") {
+			t.Errorf("%s: the folder holds %v", how, held(t))
+		}
+		if err := os.Remove(w.dir + "/bootstrap"); err != nil {
+			t.Fatal(err)
+		}
+		w.runs(t)
+	}
+	empty(t)
+	if code, _, errb := boot(); code != 0 {
+		t.Fatalf("code %d, %q", code, errb)
+	}
+	w.runs(t)
 
 	// A folder that has a .beads is refused.
 	code, out, errb := boot()
@@ -582,6 +674,47 @@ func TestScriptStatus(t *testing.T) {
 		t.Error("a release did not leave the mark")
 	}
 	w.oneRefusal(t, w.args("mark", "--hold", "--release"), "not both")
+
+	// A last sync that lies ahead is none that can be told.
+	write(t, w.state+"/last-sync", "2999-01-01T00:00:00Z\n")
+	status(t, "last pull: 2030-01-01T11:58:00Z", "last sync: not known", "unsent change: yes")
+
+	// hold and release wait for each other.
+	f, err := os.OpenFile(w.state+"/held-lock", os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // the state folder of the test
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, flag := range []string{"--hold", "--release"} {
+		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil { //nolint:gosec // a descriptor
+			t.Fatal(err)
+		}
+		before := w.has("held")
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			mark(t, flag)
+		}()
+		time.Sleep(300 * time.Millisecond)
+		if w.has("held") != before {
+			t.Errorf("%s did not wait", flag)
+		}
+		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_UN); err != nil { //nolint:gosec // a descriptor
+			t.Fatal(err)
+		}
+		<-done
+		if w.has("held") == before {
+			t.Errorf("%s did nothing", flag)
+		}
+	}
+	_ = f.Close()
+
+	// A scope folder that is not there is a mistake, not a tracker with no change.
+	if err := os.RemoveAll(w.scope); err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range []string{"status", "mark"} {
+		w.oneRefusal(t, w.args(command), "the scope folder "+w.scope+" is not there")
+	}
 }
 
 func TestScriptRefusals(t *testing.T) {
@@ -604,10 +737,19 @@ func TestScriptRefusals(t *testing.T) {
 
 	for _, args := range [][]string{
 		{"dolt", "push"}, {"--json", "dolt", "push"}, {"--actor", "me", "dolt", "--json", "pull"}, {"dolt", "-v", "push"},
+		{"sync"}, {"--json", "sync"}, {"dolt", "--actor", "me", "pull"}, {"dolt", "-C", "/x", "push"}, {"dolt", "--db", "x", "push"},
+		{"--actor", "dolt", "dolt", "push"}, {"-C/x", "--format=json", "dolt", "push"}, {"federation", "sync"},
+		{"federation", "--database", "x", "sync"}, {"dolt", "remote", "reset-data", "origin"}, {"dolt", "--quiet", "remote", "reset-data"},
 	} {
 		w.oneRefusal(t, w.args("bd", append([]string{"--"}, args...)...), "bifrost-beads sync")
 	}
-	for _, args := range [][]string{{"create", "dolt push"}, {"create", "dolt", "push"}, {"dolt", "remote", "list"}} {
+	for _, args := range [][]string{{"--nope", "list"}, {"dolt", "--nope", "push"}, {"-qv", "sync"}, {"--", "dolt", "push"}} {
+		w.oneRefusal(t, w.args("bd", append([]string{"--"}, args...)...), "put it after the command")
+	}
+	for _, args := range [][]string{
+		{"create", "dolt push"}, {"create", "dolt", "push"}, {"dolt", "remote", "list"}, {"--json", "create", "dolt", "push"},
+		{"--actor", "sync", "list"}, {"--db", "dolt", "show", "push"}, {"list", "--nope"},
+	} {
 		code, _, errb := script(w.args("bd", append([]string{"--"}, args...)...), "")
 		if got := w.runs(t); len(got) != 1 {
 			t.Errorf("%q: code %d, err %q, containers %q", args, code, errb, got)

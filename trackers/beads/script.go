@@ -4,6 +4,7 @@ package beads
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -14,14 +15,20 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
 
 // StepLimit is how long a pull and a push of the command sync have, each; tests shorten it.
 var StepLimit = time.Minute
+
+// bootstrapLimit is the seconds after which the engine ends the container of bootstrap by itself: it has the agent's
+// socket, and a program that is killed cannot remove it.
+const bootstrapLimit = 600
 
 const (
 	// refusedCode is the exit code of every refusal of the program itself, as podman's for a container it did not start.
@@ -38,6 +45,8 @@ type command struct {
 	bd      []string // the arguments after --
 
 	hold, release bool // of mark
+
+	limit int // of the container that pass starts; 0 is none
 
 	r              *runner
 	stdin          io.Reader
@@ -105,8 +114,8 @@ func parseCommand(args []string) (*command, error) {
 		return nil, errors.New("mark takes --hold or --release, not both")
 	}
 	if c.name == "bd" {
-		if step := syncStep(c.bd); step != "" {
-			return nil, fmt.Errorf("dolt %s runs outside the lock here; use bifrost-beads sync", step)
+		if err := judgeArgs(c.bd); err != nil {
+			return nil, err
 		}
 	}
 	if wait < 0 {
@@ -137,6 +146,12 @@ func parseCommand(args []string) (*command, error) {
 	if (c.name == "sync" || c.name == "mark") && !s.sync {
 		return nil, fmt.Errorf("%s needs an entry that syncs", c.name)
 	}
+	// A scope folder that is not there is a mistake, and its state folder says nothing of any tracker.
+	if c.name == "status" || c.name == "mark" {
+		if info, err := os.Stat(s.dir); err != nil || !info.IsDir() {
+			return nil, fmt.Errorf("the scope folder %s is not there", scope)
+		}
+	}
 	c.r = newRunner(scope, s)
 	return c, nil
 }
@@ -156,28 +171,44 @@ func (c *command) do() (int, error) {
 	return c.runBD()
 }
 
-// syncStep is the pull or push that the arguments of bd ask for, or "". The word dolt counts where every argument
-// before it is a flag or follows one.
-func syncStep(args []string) string {
-	flagged := func(a string) bool { return strings.HasPrefix(a, "-") }
-	for i, a := range args {
-		if a == "dolt" {
-			for _, next := range args[i+1:] {
-				if flagged(next) {
-					continue
+// The global flags of bd 1.4.2, those that take a value and those that do not.
+var (
+	valueFlags = []string{"-C", "--directory", "--db", "--database", "--actor", "--format", "--dolt-auto-commit", "--mem-profile"}
+	plainFlags = []string{"--json", "--sandbox", "--readonly", "--global", "--cpu-profile", "-v", "--verbose", "-q", "--quiet",
+		"--ignore-schema-skew", "--no-color", "-h", "--help", "-V", "--version"}
+)
+
+// syncSteps are the commands of bd that reach the remote, or drop what came from it: none runs outside the lock.
+var syncSteps = []string{"sync", "federation sync", "dolt pull", "dolt push", "dolt remote reset-data"}
+
+// judgeArgs refuses the arguments of bd that ask for a sync step, and a flag before the command that it does not know,
+// since it cannot tell whether the next argument is that flag's value.
+func judgeArgs(args []string) error {
+	command := ""
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if strings.HasPrefix(a, "-") {
+			name, _, attached := strings.Cut(a, "=")
+			switch {
+			case slices.Contains(valueFlags, name):
+				if !attached {
+					i++ // its value
 				}
-				if next == "pull" || next == "push" {
-					return next
-				}
-				return ""
+			case slices.Contains(plainFlags, name), strings.HasPrefix(a, "-C") && len(a) > 2:
+			default:
+				return fmt.Errorf("the flag %s before bd's command is not one this program knows; put it after the command", printable(name))
 			}
-			return ""
+			continue
 		}
-		if !flagged(a) && (i == 0 || !flagged(args[i-1])) {
-			return ""
+		command = strings.TrimPrefix(command+" "+a, " ")
+		if slices.Contains(syncSteps, command) {
+			return fmt.Errorf("%s runs outside the lock here; use bifrost-beads sync", command)
+		}
+		if !slices.ContainsFunc(syncSteps, func(s string) bool { return strings.HasPrefix(s, command+" ") }) {
+			return nil
 		}
 	}
-	return ""
+	return nil
 }
 
 func (c *command) openState() (*state, error) {
@@ -199,7 +230,8 @@ func (c *command) status() error {
 		if text == "" {
 			return "never"
 		}
-		if utc := inUTC(text); utc != "" {
+		utc := inUTC(text)
+		if when, err := time.Parse(time.RFC3339, utc); err == nil && !(name == "last-sync" && when.After(now())) {
 			return utc
 		}
 		return "not known"
@@ -275,7 +307,9 @@ func (c *command) bootstrap() (int, error) {
 	if err := free(); err != nil {
 		return 0, err
 	}
+	sweepBootstraps(r.s.dir)
 
+	scope := r.s.dir
 	dir, err := os.MkdirTemp(r.s.dir, ".bootstrap-")
 	if err != nil {
 		return 0, err
@@ -285,7 +319,7 @@ func (c *command) bootstrap() (int, error) {
 		return 0, err
 	}
 	r.s.dir = dir // what the container gets in place of the scope folder
-	c.bd = []string{"bootstrap", "--yes"}
+	c.bd, c.limit = []string{"bootstrap", "--yes"}, bootstrapLimit
 	stdout := c.stdout
 	c.stdout = c.stderr // what bd says of the clone is no output of this program
 	code, err := c.pass(syncing)
@@ -297,13 +331,45 @@ func (c *command) bootstrap() (int, error) {
 	if _, err := os.Stat(filepath.Join(dir, ".beads", "metadata.json")); err != nil {
 		return 0, errors.New(none)
 	}
-	if err := os.Rename(filepath.Join(dir, ".beads"), beads); err != nil {
+	// The copy is moved into place only when a sync would run with it. The clone may have used the time of a request.
+	r.end, r.checksEnd = time.Now().Add(limits.checks+StepLimit), time.Time{}
+	why := r.checkCache()
+	if why == "" {
+		if fail := r.checkRemote(); fail != nil {
+			why = fail.msg
+		}
+	}
+	if why != "" {
+		return 0, fmt.Errorf("the scope folder is as it was, since the copy that bd made is not one a sync runs with: %s", why)
+	}
+	if err := os.Rename(filepath.Join(dir, ".beads"), filepath.Join(scope, ".beads")); err != nil {
 		return 0, fmt.Errorf("the database could not be moved into place: %w", err)
 	}
 	// A record that cannot be written makes the next read pull again, which is the safe side.
 	_ = st.writeTime("last-pull", now())
 	_ = st.writeTime("last-sync", now())
 	return 0, nil
+}
+
+// bootstrapName is the name that os.MkdirTemp gives the folder of a bootstrap.
+var bootstrapName = regexp.MustCompile(`^\.bootstrap-[0-9]+$`)
+
+// sweepBootstraps removes what a bootstrap that was killed left in the scope folder: folders, no links, with such a
+// name, of the operator. The caller holds the lock alone, so no bootstrap of this program runs.
+func sweepBootstraps(scope string) {
+	found, _ := os.ReadDir(scope)
+	for _, e := range found {
+		if !e.IsDir() || !bootstrapName.MatchString(e.Name()) {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		if sys, ok := info.Sys().(*syscall.Stat_t); ok && int(sys.Uid) == os.Getuid() {
+			_ = os.RemoveAll(filepath.Join(scope, e.Name()))
+		}
+	}
 }
 
 // writeConfig writes the config that bd bootstrap clones from. The remote is a text quoted by an encoder, since a JSON
@@ -340,20 +406,62 @@ func (c *command) sync() (int, error) {
 		return c.notSynced(err.Error()), nil
 	}
 	defer unlock()
+	sweepBootstraps(r.s.dir)
+	// A signal from here on ends the container that runs, and the lock is freed only after it is removed.
+	stop, ended := context.WithCancel(context.Background())
+	defer ended()
+	signals, caught := make(chan os.Signal, 1), atomic.Int32{}
+	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	defer signal.Stop(signals)
+	go func() {
+		select {
+		case s := <-signals:
+			if number, ok := s.(syscall.Signal); ok {
+				caught.Store(int32(number)) //nolint:gosec // a signal's number
+			}
+			ended()
+		case <-stop.Done():
+		}
+	}()
+	r.stop = stop
 	r.end, r.checksEnd = time.Now().Add(limits.checks+2*StepLimit), time.Time{}
+	code, err := c.pullAndPush()
+	if n := caught.Load(); n != 0 && (code != 0 || err != nil) {
+		left := ""
+		if r.stuck {
+			left = "; a container could not be removed"
+		}
+		c.notSynced("a signal ended the sync" + left)
+		return 128 + int(n), nil
+	}
+	return code, err
+}
+
+func (c *command) pullAndPush() (int, error) {
+	r := c.r
 	if fail := r.checkRemote(); fail != nil {
+		if r.base().Err() != nil {
+			return 1, nil
+		}
 		return 0, errors.New(fail.msg)
 	}
 	if why := r.checkCache(); why != "" {
 		return 0, errors.New(why)
 	}
+	quiet := r.base()
+	why := ""
 	if fail := r.fetch(); fail != nil {
-		return c.notSynced(strings.Replace(fail.msg, nothing, "", 1)), nil
+		why = strings.Replace(fail.msg, nothing, "", 1)
+	} else {
+		why = r.push()
 	}
-	if why := r.push(); why != "" {
-		return c.notSynced(why), nil
+	switch {
+	case why == "":
+		return 0, nil
+	case quiet.Err() != nil:
+		return 1, nil // the signal is told by the caller, in one line
 	}
-	return 0, nil
+	return c.notSynced(why), nil
 }
 
 func (c *command) notSynced(why string) int {
@@ -391,7 +499,7 @@ func (c *command) runBD() (int, error) {
 	return code, err
 }
 
-// pass runs bd with no limit of time, in the shape sh, its output and its exit code passed through.
+// pass runs bd, which it does not end itself, in the shape sh, its output and its exit code passed through.
 func (c *command) pass(sh shape) (int, error) {
 	r := c.r
 	input := slices.ContainsFunc(c.bd, func(a string) bool { return a == "-" || strings.HasSuffix(a, "=-") })
@@ -399,7 +507,7 @@ func (c *command) pass(sh shape) (int, error) {
 	name := ""
 	if r.s.container {
 		name = containerName(r.s.name)
-		cmd = exec.Command(r.podman, containerArgs(r.s, r.s.dir, sh, name, input, 0, c.bd)...) //nolint:gosec // path from LookPath("podman"); no shell
+		cmd = exec.Command(r.podman, containerArgs(r.s, r.s.dir, sh, name, input, c.limit, c.bd)...) //nolint:gosec // path from LookPath("podman"); no shell
 		cmd.Env = podmanEnv()
 	} else {
 		path, err := exec.LookPath("bd")

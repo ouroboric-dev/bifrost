@@ -157,10 +157,10 @@ func (r *runner) container(end time.Time, sh shape, args []string) bdRun {
 		change = "; a change may have been made"
 	}
 	const late = "bd did not answer in time"
-	if !time.Now().Before(end) {
+	if !time.Now().Before(end) || r.base().Err() != nil {
 		return bdRun{cut: true, fail: &bdFailure{msg: late, missing: true}}
 	}
-	ctx, cancel := context.WithDeadline(context.Background(), end)
+	ctx, cancel := context.WithDeadline(r.base(), end)
 	defer cancel()
 	name := containerName(r.s.name)
 	limit := int(math.Ceil(time.Until(end).Seconds())) + 2 // a little above the command's own time
