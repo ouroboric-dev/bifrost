@@ -194,15 +194,14 @@ func TestAMarkThatFails(t *testing.T) {
 		during, word string
 		breaks       func(dir string) error
 	}{
-		// A state folder that takes no new file.
-		"make": {"show", "show", func(dir string) error { return os.Chmod(dir, 0o500) }}, //nolint:gosec // the test narrows it
+		// The state folder is gone. One of mode 0500 would not stop root, which runs the tests in CI.
+		"make": {"show", "show", func(dir string) error { return os.Rename(dir, dir+".gone") }},
 		// No file is renamed over a folder.
 		"rename": {"update", "update", func(dir string) error { return os.Mkdir(filepath.Join(dir, "sending"), 0o700) }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := newSyncWorld(t)
 			dir := w.stateDir(t)
-			t.Cleanup(func() { _ = os.Chmod(dir, 0o700) }) //nolint:gosec // as it was
 			w.db(t, func(db *fakeDB) { db.Waits = map[string]string{tc.during: "700ms"} })
 			done := make(chan struct{})
 			go func() {
