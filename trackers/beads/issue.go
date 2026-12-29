@@ -29,6 +29,11 @@ func (d bdDep) target() (string, string) {
 }
 
 // bdIssue is one issue as bd prints it.
+//
+// The issue's type is read from either of the two spellings bd has been seen
+// to use for it, "issue_type" and "type"; no trial against bd 1.4.2 in this
+// repo evidences one spelling alone, so the adapter takes both and prefers
+// "issue_type" when both are present.
 type bdIssue struct {
 	ID           string   `json:"id"`
 	Title        string   `json:"title"`
@@ -36,9 +41,33 @@ type bdIssue struct {
 	Status       string   `json:"status"`
 	Priority     *int     `json:"priority"`
 	Labels       []string `json:"labels"`
+	IssueType    string   `json:"issue_type"`
+	Type         string   `json:"type"`
 	Parent       string   `json:"parent"`
 	Dependencies []bdDep  `json:"dependencies"`
 	ExternalRef  string   `json:"external_ref"`
+}
+
+// issueType is the issue's type, from either spelling bd uses for it.
+func (b bdIssue) issueType() string {
+	if b.IssueType != "" {
+		return b.IssueType
+	}
+	return b.Type
+}
+
+// parent is the id of the issue's parent: its parent field, or the first
+// parent-child dependency, whichever bd gave first.
+func (b bdIssue) parent() string {
+	if b.Parent != "" {
+		return b.Parent
+	}
+	for _, d := range b.Dependencies {
+		if on, kind := d.target(); kind == "parent-child" {
+			return on
+		}
+	}
+	return ""
 }
 
 // parseIssues reads a JSON array of issues or one issue object.
@@ -65,7 +94,7 @@ func parseIssues(out []byte) ([]bdIssue, error) {
 func (b bdIssue) wire() (gungnir.TrackerWireItem, error) {
 	w := gungnir.TrackerWireItem{
 		Ref: b.ID, Key: b.ID, Title: b.Title, Body: b.Description, State: b.Status,
-		Labels: b.Labels, Parent: b.Parent,
+		Labels: b.Labels, Parent: b.Parent, Type: b.issueType(),
 	}
 	if b.Priority != nil {
 		w.Priority = "P" + strconv.Itoa(*b.Priority)

@@ -29,7 +29,7 @@ func Handle(req gungnir.TrackerRequest) gungnir.TrackerAnswer {
 		ans.Tracker = "beads"
 		ans.Public = "unknown"
 		ans.Can = &gungnir.TrackerCan{Comment: true, Edit: true, State: true, Add: true, Delete: true}
-		ans.Fields = []string{"parent", "depends_on", "priority", "labels"}
+		ans.Fields = []string{"parent", "depends_on", "blocked_by", "priority", "labels", "type"}
 		return ans
 	case gungnir.TrackerOpGet, gungnir.TrackerOpList, gungnir.TrackerOpAdd, gungnir.TrackerOpUpdate, gungnir.TrackerOpDelete:
 		if req.Target == nil || req.Target.Scope == "" {
@@ -118,8 +118,66 @@ func get(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest, r *runner) gungn
 	if err != nil {
 		return refuse(ans, gungnir.TrackerErrorUnreachable, unreadableShow)
 	}
+	// BlockedBy is a get-only answer: list stays one cheap call, and only a
+	// get needs to know whether the item may be started on. A blocker fetch
+	// that fails refuses the get rather than dropping a blocker silently.
+	blocked, failed := openBlockers(r, is)
+	if failed != nil {
+		return refuse(ans, failed.Kind, failed.Message)
+	}
+	item.BlockedBy = blocked
+	if err := item.Check(); err != nil {
+		return refuse(ans, gungnir.TrackerErrorUnreachable, unreadableShow)
+	}
 	ans.Item = &item
 	return ans
+}
+
+// openBlockers collects the keys of the open blockers of is and of each of
+// its ancestors, in first-seen order. A "blocks" dependency frees its item
+// only when the blocker is closed: any other status, a custom one included,
+// still blocks. bd show gives a dependency only its id and type, so each
+// blocker's status is fetched with find. The parent chain is walked with a
+// visited set, so a cycle in parent links ends the walk instead of looping.
+// A blocker or parent that cannot be fetched is unreachable: the adapter
+// cannot tell whether the item is blocked, and a run must never start on a
+// possibly-blocked item.
+func openBlockers(r *runner, first bdIssue) ([]string, *gungnir.TrackerError) {
+	unreachable := func(what, id string, failed *gungnir.TrackerError) *gungnir.TrackerError {
+		return &gungnir.TrackerError{
+			Kind:    gungnir.TrackerErrorUnreachable,
+			Message: fmt.Sprintf("cannot tell whether %s is blocked: fetching %s %s failed: %s", first.ID, what, id, failed.Message),
+		}
+	}
+	var blocked []string
+	seen := map[string]bool{}
+	visited := map[string]bool{first.ID: true}
+	for current := first; ; {
+		for _, d := range current.Dependencies {
+			on, kind := d.target()
+			if kind != "blocks" || on == "" {
+				continue
+			}
+			blocker, failed := find(r, on)
+			if failed != nil {
+				return nil, unreachable("blocker", on, failed)
+			}
+			if blocker.Status != "closed" && !seen[on] {
+				seen[on] = true
+				blocked = append(blocked, on)
+			}
+		}
+		parent := current.parent()
+		if parent == "" || visited[parent] {
+			return blocked, nil
+		}
+		visited[parent] = true
+		next, failed := find(r, parent)
+		if failed != nil {
+			return nil, unreachable("parent", parent, failed)
+		}
+		current = next
+	}
 }
 
 const unreadableShow = "bd show answered output this adapter cannot read"

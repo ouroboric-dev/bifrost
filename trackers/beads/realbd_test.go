@@ -20,13 +20,19 @@ func TestGetDependsOnFromShow(t *testing.T) {
 			{IssueID: "bd-1", DependsOnID: "bd-3", Type: "parent-child"},
 			{IssueID: "bd-1", DependsOnID: "bd-4", Type: "related"},
 		}
+		// The open blocker and the parent are fetched to fill blocked_by.
+		db.Issues = append(db.Issues,
+			fakeIssue{ID: "bd-2", Title: "blocker", Status: "open"},
+			fakeIssue{ID: "bd-3", Title: "parent", Status: "open"},
+		)
 	})
 	ans := Handle(getReq(scope, "bd-1"))
 	if ans.Error != nil || ans.Item == nil {
 		t.Fatalf("answer: %+v", ans.Error)
 	}
-	if !slices.Equal(ans.Item.DependsOn, []string{"bd-2"}) || ans.Item.Parent != "bd-3" {
-		t.Errorf("depends_on %q parent %q", ans.Item.DependsOn, ans.Item.Parent)
+	if !slices.Equal(ans.Item.DependsOn, []string{"bd-2"}) || ans.Item.Parent != "bd-3" ||
+		!slices.Equal(ans.Item.BlockedBy, []string{"bd-2"}) {
+		t.Errorf("depends_on %q blocked_by %q parent %q", ans.Item.DependsOn, ans.Item.BlockedBy, ans.Item.Parent)
 	}
 }
 

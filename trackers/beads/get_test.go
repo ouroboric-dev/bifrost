@@ -115,18 +115,23 @@ func TestGetMapsFields(t *testing.T) {
 	t.Setenv("YGG_TRACKER_TOKEN", testToken)
 	a := t.TempDir()
 	p := 1
-	seedDB(t, a, fakeDB{Issues: []fakeIssue{{
-		ID: "a-2", Title: "T", Description: "the body", Status: "in_progress", Priority: &p,
-		Labels: []string{"x", "y"},
-		Deps: []fakeDep{
-			{IssueID: "a-2", DependsOnID: "a-1", Type: "blocks"},
-			{IssueID: "a-2", DependsOnID: "a-0", Type: "parent-child"},
+	seedDB(t, a, fakeDB{Issues: []fakeIssue{
+		{
+			ID: "a-2", Title: "T", Description: "the body", Status: "in_progress", Priority: &p,
+			Labels: []string{"x", "y"},
+			Deps: []fakeDep{
+				{IssueID: "a-2", DependsOnID: "a-1", Type: "blocks"},
+				{IssueID: "a-2", DependsOnID: "a-0", Type: "parent-child"},
+			},
 		},
-	}}})
+		// The open blocker and the parent are fetched to fill blocked_by.
+		{ID: "a-1", Title: "blocker", Status: "open"},
+		{ID: "a-0", Title: "parent", Status: "open"},
+	}})
 	ans := Handle(getReq(a, "a-2"))
 	want := gungnir.TrackerWireItem{
 		Ref: "a-2", Key: "a-2", Title: "T", Body: "the body", State: "in_progress", Priority: "P1",
-		Labels: []string{"x", "y"}, DependsOn: []string{"a-1"}, Parent: "a-0",
+		Labels: []string{"x", "y"}, DependsOn: []string{"a-1"}, BlockedBy: []string{"a-1"}, Parent: "a-0",
 	}
 	if ans.Error != nil || ans.Item == nil || !reflect.DeepEqual(*ans.Item, want) {
 		t.Fatalf("got %+v %+v", ans.Error, ans.Item)
