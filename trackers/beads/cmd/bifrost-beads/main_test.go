@@ -33,12 +33,12 @@ func TestDescribe(t *testing.T) {
 	if code != 0 || errb != "" {
 		t.Fatalf("code %d, stderr %q", code, errb)
 	}
-	const want = `{"version":1,"op":"describe","versions":[1,2],"tracker":"beads","fields":["parent","depends_on","priority","labels"],"can":{"comment":true,"edit":true,"state":true,"add":true,"delete":true},"public":"unknown"}`
+	const want = `{"version":1,"op":"describe","versions":[1,2],"tracker":"beads","fields":["parent","depends_on","blocked_by","priority","labels","type"],"can":{"comment":true,"edit":true,"state":true,"add":true,"delete":true},"public":"unknown"}`
 	if !strings.HasSuffix(out, "\n") || !reflect.DeepEqual(decode(t, out), decode(t, want)) {
 		t.Errorf("got %q", out)
 	}
 	var got struct{ Fields []string }
-	if err := json.Unmarshal([]byte(out), &got); err != nil || !reflect.DeepEqual(got.Fields, []string{"parent", "depends_on", "priority", "labels"}) {
+	if err := json.Unmarshal([]byte(out), &got); err != nil || !reflect.DeepEqual(got.Fields, []string{"parent", "depends_on", "blocked_by", "priority", "labels", "type"}) {
 		t.Errorf("fields %v, %v", got.Fields, err)
 	}
 }

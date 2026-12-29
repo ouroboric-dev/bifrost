@@ -49,6 +49,8 @@ type issue struct {
 	Status      string    `json:"status"`
 	Priority    *int      `json:"priority,omitempty"`
 	Labels      []string  `json:"labels,omitempty"`
+	IssueType   string    `json:"issue_type,omitempty"`
+	Parent      string    `json:"parent,omitempty"`
 	Deps        []dep     `json:"dependencies,omitempty"`
 	ExternalRef string    `json:"external_ref,omitempty"`
 	Comments    []comment `json:"comments,omitempty"`
