@@ -66,6 +66,46 @@ func TestListStatesFilter(t *testing.T) {
 	}
 }
 
+func TestListLeftOut(t *testing.T) {
+	t.Setenv("PATH", fakeBD(t))
+	scope := t.TempDir()
+	seedDB(t, scope, fakeDB{Issues: []fakeIssue{
+		{ID: "a-1", Title: "t", Status: "open"},
+		{ID: "a-2", Title: "t", Status: "closed"},
+		{ID: "a-3", Title: "t", Status: "review"},
+		{ID: "a-4", Title: "t", Status: "blocked"},
+	}})
+	withMapped := func(req gungnir.TrackerRequest, mapped []string) gungnir.TrackerRequest {
+		req.MappedStates = mapped
+		return req
+	}
+	// Excluded by the States filter, but every status is named by a stage: nothing left out.
+	ans := Handle(withMapped(listReq(scope, "closed", "review"), []string{"open", "closed", "review", "blocked"}))
+	if ans.Error != nil || !slices.Equal(listKeys(ans), []string{"a-2", "a-3"}) || ans.LeftOut != 0 {
+		t.Errorf("all mapped: %+v keys=%v left_out=%d", ans.Error, listKeys(ans), ans.LeftOut)
+	}
+	// review and blocked are in no stage: both count, open is mapped so it does not.
+	ans = Handle(withMapped(listReq(scope, "closed"), []string{"open", "closed"}))
+	if ans.Error != nil || !slices.Equal(listKeys(ans), []string{"a-2"}) || ans.LeftOut != 2 {
+		t.Errorf("unmapped excluded: %+v keys=%v left_out=%d, want left_out 2", ans.Error, listKeys(ans), ans.LeftOut)
+	}
+	// Only closed is mapped: the other three excluded issues all count.
+	ans = Handle(withMapped(listReq(scope, "closed"), []string{"closed"}))
+	if ans.Error != nil || ans.LeftOut != 3 {
+		t.Errorf("only closed mapped: %+v left_out=%d, want 3", ans.Error, ans.LeftOut)
+	}
+	// Without mapped_states the adapter cannot tell, so it leaves left_out unset.
+	ans = Handle(withMapped(listReq(scope, "closed"), nil))
+	if ans.Error != nil || ans.LeftOut != 0 {
+		t.Errorf("no mapped_states: %+v left_out=%d, want 0", ans.Error, ans.LeftOut)
+	}
+	// With no States filter every issue is returned, so nothing is left out.
+	ans = Handle(withMapped(listReq(scope), []string{"open", "closed"}))
+	if ans.Error != nil || len(ans.Items) != 4 || ans.LeftOut != 0 {
+		t.Errorf("no states filter: %+v items=%d left_out=%d, want 4, 0", ans.Error, len(ans.Items), ans.LeftOut)
+	}
+}
+
 func TestListCallsCarryLimitAndAll(t *testing.T) {
 	t.Setenv("PATH", fakeBD(t))
 	scope := t.TempDir()
