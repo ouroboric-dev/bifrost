@@ -211,16 +211,22 @@ func list(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest, r *runner) gung
 		return refuse(ans, gungnir.TrackerErrorUnreachable, unreadableList)
 	}
 	items := []gungnir.TrackerWireItem{}
+	leftOut := 0
 	for _, is := range issues {
 		item, err := is.wire()
 		if err != nil {
 			return refuse(ans, gungnir.TrackerErrorUnreachable, unreadableList)
 		}
-		if len(req.States) == 0 || slices.Contains(req.States, is.Status) {
+		switch {
+		case len(req.States) == 0 || slices.Contains(req.States, is.Status):
 			items = append(items, item)
+		case len(req.MappedStates) > 0 && !slices.Contains(req.MappedStates, is.Status):
+			// Excluded by the States filter, and in no stage's status: count it, so the caller can say so.
+			// Without mapped_states the adapter cannot tell, so left_out stays 0 as before.
+			leftOut++
 		}
 	}
-	ans.Items = items
+	ans.Items, ans.LeftOut = items, leftOut
 	return ans
 }
 
