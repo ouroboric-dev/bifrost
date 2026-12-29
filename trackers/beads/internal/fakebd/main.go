@@ -46,6 +46,8 @@ type issue struct {
 	ID          string    `json:"id"`
 	Title       string    `json:"title"`
 	Description string    `json:"description"`
+	Design      string    `json:"design,omitempty"`
+	Acceptance  string    `json:"acceptance_criteria,omitempty"`
 	Status      string    `json:"status"`
 	Priority    *int      `json:"priority,omitempty"`
 	Labels      []string  `json:"labels,omitempty"`
@@ -427,6 +429,7 @@ func save(dbPath string, db database) int {
 func create(dbPath string, db database, args []string) int {
 	prio := 2
 	is := issue{Status: "open", Priority: &prio}
+	var depIDs []string
 	for _, a := range args {
 		name, val, ok := strings.Cut(a, "=")
 		if !ok {
@@ -437,13 +440,39 @@ func create(dbPath string, db database, args []string) int {
 			is.Title = val
 		case "--description":
 			is.Description = val
+		case "--design":
+			is.Design = val
+		case "--acceptance":
+			is.Acceptance = val
 		case "--external-ref":
 			is.ExternalRef = val
+		case "--labels":
+			is.Labels = strings.Split(val, ",")
+		case "--type":
+			is.IssueType = val
+		case "--parent":
+			is.Parent = val
+		case "--deps":
+			// As bd 1.4.2: 'blocked-by:id', 'depends-on:id' and a bare id all make this
+			// issue depend on id, stored as a dependency of type "blocks".
+			kind, id, hasKind := strings.Cut(val, ":")
+			switch {
+			case !hasKind:
+				id = kind // a bare id
+			case kind == "blocked-by" || kind == "depends-on":
+				// as above
+			default:
+				return fail(2, "fakebd: create: unknown dependency type %q", kind)
+			}
+			depIDs = append(depIDs, id)
 		default:
 			return fail(2, "fakebd: create: unknown flag %s", name)
 		}
 	}
 	is.ID = "bd-" + strconv.Itoa(db.Next)
+	for _, id := range depIDs {
+		is.Deps = append(is.Deps, dep{IssueID: is.ID, DependsOnID: id, Type: "blocks"})
+	}
 	db.Next++
 	db.Issues = append(db.Issues, is)
 	if code := save(dbPath, db); code != 0 {

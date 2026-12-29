@@ -26,6 +26,8 @@ type fakeIssue struct {
 	ID          string        `json:"id"`
 	Title       string        `json:"title"`
 	Description string        `json:"description"`
+	Design      string        `json:"design,omitempty"`
+	Acceptance  string        `json:"acceptance_criteria,omitempty"`
 	Status      string        `json:"status"`
 	Priority    *int          `json:"priority,omitempty"`
 	Labels      []string      `json:"labels,omitempty"`
