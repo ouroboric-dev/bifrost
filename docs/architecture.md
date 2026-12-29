@@ -91,7 +91,7 @@ Bifrost holds Ouroboric's adapters between Yggdrasil and outside systems, one pr
 - The operator installs `bd`, or has an image that holds it, and sets up the database. The adapter does neither: it never runs `bd init`, never upgrades or migrates.
 - An item is a bd issue: key is the bd id, state is the bd status word as bd gives it. The adapter fills parent, depends_on, priority (`P0` to `P4`), labels and type. On a `get` only, it also fills blocked_by: the keys of `blocks` dependencies that are not `closed`, of the item and of each of its ancestors, fetched one by one, and a blocker or parent that cannot be fetched refuses the get. `list` runs `bd list --all --limit 0`, so bd's limit of 50 never cuts it. `add` keeps its request id as the external reference `ygg-add:<id>`; a comment keeps its id in a last line `<!-- ygg-comment-id: <id> -->`. `delete` runs `bd delete --force`.
 - bd has one closed status, `closed`. A project that wants the `dropped` stage apart from `done` sets up a custom bd status and names it under `dropped` in its map, for example `dropped` (an example name, not one the adapter needs). The adapter knows no name for that status and maps no status to a stage.
-- `add` sets no labels, type, parent or dependencies, whatever the request holds. A repeated `add` with the same id
+- `add` passes `labels`, `type`, `parent` and `depends_on` on create, each only when set. A repeated `add` with the same id
   makes no second issue. It sets the requested status only while the issue is still `open`, so it finishes an `add` that
   stopped half way and leaves an issue that was moved since.
 - A comment sent with an id the issue already has is not added when the last comment with that id has the same text.

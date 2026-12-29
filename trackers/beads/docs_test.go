@@ -50,7 +50,7 @@ func TestArchitectureDocs(t *testing.T) {
 			t.Errorf("the section's example map lacks %q", want)
 		}
 	}
-	for _, want := range []string{"sets no labels, type, parent or dependencies", "added as a further comment", "bd 1.4.2", "bd metrics off",
+	for _, want := range []string{"passes `labels`, `type`, `parent` and `depends_on` on create", "added as a further comment", "bd 1.4.2", "bd metrics off",
 		"whole id", "still `open`"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the section lacks %q", want)
