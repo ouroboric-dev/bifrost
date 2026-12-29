@@ -268,7 +268,14 @@ func add(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest, r *runner) gungn
 		}
 		created := current == nil
 		if created {
-			create := []string{"--json", "create", "--title=" + req.Title, "--description=" + body, "--external-ref=" + ref}
+			sections := splitBodySections(body)
+			create := []string{"--json", "create", "--title=" + req.Title, "--description=" + sections.Description, "--external-ref=" + ref}
+			if sections.Design != "" {
+				create = append(create, "--design="+sections.Design)
+			}
+			if sections.Acceptance != "" {
+				create = append(create, "--acceptance="+sections.Acceptance)
+			}
 			if len(req.Labels) > 0 {
 				create = append(create, "--labels="+strings.Join(req.Labels, ","))
 			}

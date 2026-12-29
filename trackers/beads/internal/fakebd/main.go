@@ -46,6 +46,8 @@ type issue struct {
 	ID          string    `json:"id"`
 	Title       string    `json:"title"`
 	Description string    `json:"description"`
+	Design      string    `json:"design,omitempty"`
+	Acceptance  string    `json:"acceptance_criteria,omitempty"`
 	Status      string    `json:"status"`
 	Priority    *int      `json:"priority,omitempty"`
 	Labels      []string  `json:"labels,omitempty"`
@@ -438,6 +440,10 @@ func create(dbPath string, db database, args []string) int {
 			is.Title = val
 		case "--description":
 			is.Description = val
+		case "--design":
+			is.Design = val
+		case "--acceptance":
+			is.Acceptance = val
 		case "--external-ref":
 			is.ExternalRef = val
 		case "--labels":
