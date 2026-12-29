@@ -20,3 +20,8 @@ repos:
     rev: v1.7.12
     hooks:
       - id: actionlint
+  - repo: https://github.com/ouroboric-dev/gungnir
+    rev: v0.1.0
+    hooks:
+      - id: check-layers
+        args: [--parent, ouroboric-dev/yggdrasil]
