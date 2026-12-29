@@ -3,6 +3,7 @@
 package beads
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -128,6 +129,39 @@ func TestAddRetryUnknownState(t *testing.T) {
 	// This call did not make the issue, so it must not remove it.
 	if db := readDB(t, scope); len(db.Issues) != 1 || db.Issues[0].Status != "open" {
 		t.Errorf("db %+v", db.Issues)
+	}
+}
+
+func TestAddHonoursMetadataOnce(t *testing.T) {
+	t.Setenv("PATH", fakeBD(t))
+	scope := t.TempDir()
+	seedDB(t, scope, fakeDB{Next: 7})
+	body := "the body"
+	req := addReq(scope, "req-1", "first", &body, "in_progress")
+	req.Labels, req.Type, req.Parent = []string{"web", "needs-human"}, "task", "bd-3"
+	req.DependsOn = []string{"bd-4", "bd-5"}
+
+	a := Handle(req)
+	b := Handle(req)
+	if a.Error != nil || b.Error != nil || a.Item == nil || b.Item == nil {
+		t.Fatalf("answers: %+v %+v", a, b)
+	}
+	if a.Item.Key != "bd-7" || a.Item.Key != b.Item.Key {
+		t.Errorf("keys %q %q", a.Item.Key, b.Item.Key)
+	}
+	if !slices.Equal(a.Item.Labels, []string{"web", "needs-human"}) || a.Item.Type != "task" ||
+		a.Item.Parent != "bd-3" || !slices.Equal(a.Item.DependsOn, []string{"bd-4", "bd-5"}) {
+		t.Errorf("answer item %+v", a.Item)
+	}
+	db := readDB(t, scope)
+	if len(db.Issues) != 1 {
+		t.Fatalf("db %+v", db.Issues)
+	}
+	is := db.Issues[0]
+	if !slices.Equal(is.Labels, []string{"web", "needs-human"}) || is.IssueType != "task" || is.Parent != "bd-3" ||
+		len(is.Deps) != 2 || is.Deps[0].DependsOnID != "bd-4" || is.Deps[1].DependsOnID != "bd-5" ||
+		is.Deps[0].Type != "blocks" || is.Deps[1].Type != "blocks" {
+		t.Errorf("metadata not stored: %+v", is)
 	}
 }
 

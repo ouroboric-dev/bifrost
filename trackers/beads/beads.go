@@ -268,7 +268,20 @@ func add(ans gungnir.TrackerAnswer, req gungnir.TrackerRequest, r *runner) gungn
 		}
 		created := current == nil
 		if created {
-			out, fail = r.run("--json", "create", "--title="+req.Title, "--description="+body, "--external-ref="+ref)
+			create := []string{"--json", "create", "--title=" + req.Title, "--description=" + body, "--external-ref=" + ref}
+			if len(req.Labels) > 0 {
+				create = append(create, "--labels="+strings.Join(req.Labels, ","))
+			}
+			if req.Type != "" {
+				create = append(create, "--type="+req.Type)
+			}
+			if req.Parent != "" {
+				create = append(create, "--parent="+req.Parent)
+			}
+			for _, dep := range req.DependsOn {
+				create = append(create, "--deps=blocked-by:"+dep)
+			}
+			out, fail = r.run(create...)
 			if fail != nil {
 				return refuse(ans, gungnir.TrackerErrorUnreachable, fail.msg)
 			}
