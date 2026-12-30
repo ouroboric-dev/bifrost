@@ -65,7 +65,18 @@ func containerArgs(s settings, scope string, sh shape, name string, stdin bool, 
 		args = append(args, "--timeout", strconv.Itoa(limit))
 	}
 	if sh == syncing {
-		args = append(args, "-v", s.socket+":/agent.sock", "-e", "SSH_AUTH_SOCK=/agent.sock")
+		switch s.auth {
+		case "creds":
+			args = append(args, "-v", s.creds+":/tmp/.dolt:ro,z")
+		case "env":
+			for _, name := range s.envNames() {
+				args = append(args, "-e", name)
+			}
+		case "none":
+			// No credential enters the container; unreachable for containers, refused in parseAuth.
+		default: // ssh-agent, and an entry that does not say: the agent's socket
+			args = append(args, "-v", s.socket+":/agent.sock", "-e", "SSH_AUTH_SOCK=/agent.sock")
+		}
 	} else {
 		args = append(args, "--network", "none")
 	}
@@ -76,14 +87,19 @@ func containerArgs(s settings, scope string, sh shape, name string, stdin bool, 
 	return append(args, bd...)
 }
 
-// podmanEnv is all that podman gets of the adapter's environment: no token and no agent.
-func podmanEnv() []string {
+// podmanEnv is all that podman gets of the adapter's environment: no token and no agent, except the variables that
+// extra names, which are the ones an auth: env entry passes through for the syncing shape alone.
+func podmanEnv(extra []string) []string {
+	named := make(map[string]bool, len(extra))
+	for _, name := range extra {
+		named[name] = true
+	}
 	var env []string
 	for _, kv := range os.Environ() {
 		name, _, _ := strings.Cut(kv, "=")
 		switch {
 		case name == "PATH", name == "HOME", name == "TMPDIR", name == "CONTAINER_HOST",
-			name == "LANG", name == "LANGUAGE", strings.HasPrefix(name, "LC_"):
+			name == "LANG", name == "LANGUAGE", strings.HasPrefix(name, "LC_"), named[name]:
 			env = append(env, kv)
 		}
 	}
@@ -96,10 +112,11 @@ func containerName(word string) string {
 	return word + "-bd-" + hex.EncodeToString(b[:])
 }
 
-// podman runs one podman command, for no longer than ctx allows. started says whether the program ran at all.
-func podman(ctx context.Context, path string, args []string) (stdout, stderr *limitWriter, started bool, err error) {
+// podman runs one podman command, for no longer than ctx allows. started says whether the program ran at all. extra
+// names the variables that podman also gets, for a syncing container of an auth: env entry.
+func podman(ctx context.Context, path string, args []string, extra []string) (stdout, stderr *limitWriter, started bool, err error) {
 	cmd := exec.CommandContext(ctx, path, args...) //nolint:gosec // path from LookPath("podman"); no shell, and no value of a setting is read as an option
-	cmd.Env = podmanEnv()
+	cmd.Env = podmanEnv(extra)
 	stdout = &limitWriter{max: maxBDOutput}
 	stderr = &limitWriter{max: 64 << 10}
 	cmd.Stdout = stdout
@@ -135,7 +152,7 @@ func (r *runner) engine() *bdFailure {
 	r.podman = path
 	ctx, cancel := context.WithDeadline(context.Background(), r.checksDeadline())
 	defer cancel()
-	_, _, _, err = podman(ctx, path, []string{"image", "exists", r.s.image})
+	_, _, _, err = podman(ctx, path, []string{"image", "exists", r.s.image}, nil)
 	var exit *exec.ExitError
 	switch {
 	case ctx.Err() == nil && err == nil:
@@ -164,7 +181,11 @@ func (r *runner) container(end time.Time, sh shape, args []string) bdRun {
 	defer cancel()
 	name := containerName(r.s.name)
 	limit := int(math.Ceil(time.Until(end).Seconds())) + 2 // a little above the command's own time
-	stdout, stderr, started, err := podman(ctx, r.podman, containerArgs(r.s, r.s.dir, sh, name, false, limit, args))
+	var extra []string
+	if sh == syncing {
+		extra = r.s.envNames()
+	}
+	stdout, stderr, started, err := podman(ctx, r.podman, containerArgs(r.s, r.s.dir, sh, name, false, limit, args), extra)
 	res := bdRun{stdout: stdout.buf.Bytes(), stderr: stderr.buf.Bytes()}
 	var exit *exec.ExitError
 	exited := errors.As(err, &exit)
@@ -226,6 +247,6 @@ func (r *runner) removeFound(name string) (found, ok bool) {
 	defer func() { r.removeLeft -= time.Since(start) }()
 	ctx, cancel := context.WithTimeout(context.Background(), share)
 	defer cancel()
-	out, _, _, err := podman(ctx, r.podman, []string{"rm", "-f", "-t", "0", name})
+	out, _, _, err := podman(ctx, r.podman, []string{"rm", "-f", "-t", "0", name}, nil)
 	return strings.TrimSpace(out.buf.String()) != "", err == nil && ctx.Err() == nil
 }

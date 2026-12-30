@@ -589,6 +589,51 @@ func (w *syncWorld) ran(t *testing.T, word string) bool {
 	return false
 }
 
+// A creds entry reaches the pull without any agent check: there is no ssh-add on PATH at all.
+func TestReadySkipsAgentForCreds(t *testing.T) {
+	dir := fakeEngine(t) // podman and the fake bd only; no ssh-add
+	t.Setenv("PATH", dir)
+	t.Setenv("SSH_AUTH_SOCK", "")
+	t.Setenv("CONTAINER_HOST", "")
+	root, home, scope := places(t)
+	seedDB(t, scope, fakeDB{
+		Next: 2, Remotes: []fakeRemote{{"origin", testCredsRemote}},
+		Issues: []fakeIssue{{ID: "bd-1", Title: "one", Status: "open"}},
+	})
+	w := &syncWorld{
+		dir: dir, scope: scope, home: home,
+		in: map[string]string{
+			"run": "container", "image": testImage, "remote": testCredsRemote,
+			"auth": "creds", "creds": root + "/.dolt",
+		},
+	}
+	if ans := w.ask(t, moveReq("open", "in_progress")); ans.Error != nil {
+		t.Fatalf("a creds entry did not sync: %+v", ans.Error)
+	}
+	pulled, pushed := false, false
+	for _, c := range runs(podmanCalls(t, dir)) {
+		for _, a := range c.Args {
+			if strings.Contains(a, "/agent.sock") {
+				t.Errorf("a creds container has the agent's socket: %q", c.Args)
+			}
+		}
+		switch bd := strings.Join(c.Args[slices.Index(c.Args, testImage)+1:], " "); bd {
+		case "dolt pull", "dolt push":
+			if bd == "dolt pull" {
+				pulled = true
+			} else {
+				pushed = true
+			}
+			if !hasPair(c.Args, "-v", root+"/.dolt:/tmp/.dolt:ro,z") {
+				t.Errorf("a syncing container has no creds mount: %q", c.Args)
+			}
+		}
+	}
+	if !pulled || !pushed {
+		t.Errorf("pulled %v, pushed %v", pulled, pushed)
+	}
+}
+
 // A container of a command that writes may still be writing when it cannot be removed.
 func TestNoPushBesideAContainerThatWrites(t *testing.T) {
 	w := newSyncWorld(t)

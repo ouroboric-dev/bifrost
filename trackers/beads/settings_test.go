@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +20,8 @@ const (
 	testRemote      = "git+ssh://git@example.org/org/tracker.git"
 	testSocket      = "/run/agent/tracker.sock"
 	testFingerprint = "SHA256:0123456789abcdefghijklmnopqrstuvwxyzABCDEFG"
+	testCredsRemote = "https://doltremoteapi.dolthub.com/org/tracker"
+	testCredsPath   = "/srv/.dolt"
 )
 
 // with returns base with the pairs set; a pair with the value "-" is taken out.
@@ -112,10 +116,10 @@ func TestSettings(t *testing.T) {
 		"none":            {map[string]string{}, settings{}},
 		"host":            {map[string]string{"run": "host"}, settings{}},
 		"not sync":        {map[string]string{"sync": "no"}, settings{}},
-		"host that syncs": {hostSync, settings{sync: true, pullAfter: five}},
+		"host that syncs": {hostSync, settings{sync: true, pullAfter: five, auth: "ssh-agent"}},
 		"host that syncs with all": {
 			with(hostSync, "remote", testRemote, "socket", testSocket, "pull_after", "0s"),
-			settings{sync: true, remote: testRemote, socket: testSocket},
+			settings{sync: true, remote: testRemote, socket: testSocket, auth: "ssh-agent"},
 		},
 		"container": {plainContainer(), settings{container: true, image: testImage, name: "bifrost-beads", actor: "agent"}},
 		"container named": {
@@ -124,11 +128,11 @@ func TestSettings(t *testing.T) {
 		},
 		"container that syncs": {syncingContainer(), settings{
 			container: true, image: testImage, name: "bifrost-beads", actor: "agent", sync: true, pullAfter: five,
-			remote: testRemote, socket: testSocket, fingerprint: testFingerprint,
+			remote: testRemote, socket: testSocket, fingerprint: testFingerprint, auth: "ssh-agent",
 		}},
 		"container that says yes": {with(syncingContainer(), "sync", "yes", "pull_after", "90s"), settings{
 			container: true, image: testImage, name: "bifrost-beads", actor: "agent", sync: true,
-			pullAfter: 90 * time.Second, remote: testRemote, socket: testSocket, fingerprint: testFingerprint,
+			pullAfter: 90 * time.Second, remote: testRemote, socket: testSocket, fingerprint: testFingerprint, auth: "ssh-agent",
 		}},
 	} {
 		got, err := parseSettings(scope, tc.in)
@@ -137,13 +141,13 @@ func TestSettings(t *testing.T) {
 			continue
 		}
 		got.dir = ""
-		if got != tc.want {
+		if !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%s: got %+v, want %+v", name, got, tc.want)
 		}
 	}
 
 	const (
-		notKnown  = "; the settings are run, image, name, actor, sync, remote, pull_after, socket and fingerprint"
+		notKnown  = "; the settings are run, image, name, actor, sync, remote, pull_after, socket, fingerprint, auth, creds and env"
 		badName   = "the setting name takes lowercase letters, digits, ., _ and -, a letter or digit first"
 		badImage  = "the setting image takes the name of an image, which does not start with -"
 		badRemote = "the setting remote takes the address of the one remote, with :// and with no password, space, quote, \\ or # in it"
@@ -214,7 +218,7 @@ func TestSettings(t *testing.T) {
 		"print short":             {with(syncing, "fingerprint", "SHA256:abc"), badPrint},
 	}
 	// A control character in any value is refused, whatever a caller checked before.
-	for _, k := range []string{"run", "image", "name", "actor", "sync", "remote", "pull_after", "socket", "fingerprint"} {
+	for _, k := range []string{"run", "image", "name", "actor", "sync", "remote", "pull_after", "socket", "fingerprint", "auth", "creds", "env"} {
 		for _, c := range []string{"\x00", "\n", "\x1b", "\x7f", "\u0085", "\u009f", "\u2028", "\u2029"} {
 			cases[fmt.Sprintf("control %s %q", k, c)] = refusal{with(syncing, k, "a"+c+"b"), control(k)}
 		}
@@ -487,6 +491,162 @@ func TestPlaces(t *testing.T) {
 			t.Errorf("dir %q, socket %q", s.dir, s.socket)
 		}
 	})
+}
+
+// credsContainer is a container entry that syncs over HTTPS, with the credentials in a folder.
+func credsContainer(creds string) map[string]string {
+	return map[string]string{
+		"run": "container", "image": testImage, "remote": testCredsRemote, "auth": "creds", "creds": creds,
+	}
+}
+
+// envContainer is a container entry that syncs over HTTPS, with the credentials in variables.
+func envContainer(env string) map[string]string {
+	return map[string]string{
+		"run": "container", "image": testImage, "remote": testCredsRemote, "auth": "env", "env": env,
+	}
+}
+
+func TestParseSettingsLegacySSH(t *testing.T) {
+	_, _, scope := places(t)
+	// No auth at all: the entry behaves as it always has.
+	s, err := parseSettings(scope, syncingContainer())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.auth != "ssh-agent" || s.socket != testSocket || s.fingerprint != testFingerprint {
+		t.Errorf("got %+v", s)
+	}
+	// Saying the same out loud changes nothing.
+	s, err = parseSettings(scope, with(syncingContainer(), "auth", "ssh-agent"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.auth != "ssh-agent" || s.socket != testSocket {
+		t.Errorf("got %+v", s)
+	}
+}
+
+func TestParseSettingsCreds(t *testing.T) {
+	_, _, scope := places(t)
+	s, err := parseSettings(scope, credsContainer(testCredsPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.auth != "creds" || s.creds != testCredsPath || s.socket != "" || s.fingerprint != "" {
+		t.Errorf("got %+v", s)
+	}
+	for name, in := range map[string]map[string]string{
+		"socket with creds":      with(credsContainer(testCredsPath), "socket", testSocket),
+		"fingerprint with creds": with(credsContainer(testCredsPath), "fingerprint", testFingerprint),
+		"creds missing":          with(credsContainer(testCredsPath), "creds", "-"),
+		"creds relative":         credsContainer("srv/.dolt"),
+		"creds empty":            credsContainer(""),
+		"creds with colon":       credsContainer("/srv/a:b"),
+		"creds with a bad auth":  with(credsContainer(testCredsPath), "auth", "ssh"),
+	} {
+		if _, err := parseSettings(scope, in); err == nil {
+			t.Errorf("%s: parseSettings took them", name)
+		}
+	}
+}
+
+func TestParseSettingsEnvRefusesValues(t *testing.T) {
+	_, _, scope := places(t)
+	for _, env := range []string{
+		"AWS_ACCESS_KEY_ID=secret",
+		"AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY=secret",
+		"lowercase",
+		"AWS-KEY",
+		"AWS_ACCESS_KEY_ID,",
+		",AWS_ACCESS_KEY_ID",
+		"",
+		"AWS_ACCESS_KEY_ID,AWS_ACCESS_KEY_ID",
+	} {
+		_, err := parseSettings(scope, envContainer(env))
+		if err == nil {
+			t.Errorf("env %q: parseSettings took it", env)
+			continue
+		}
+		if strings.Contains(err.Error(), "secret") {
+			t.Errorf("env %q: the refusal prints the value: %v", env, err)
+		}
+	}
+	if _, err := parseSettings(scope, with(envContainer("AWS_ACCESS_KEY_ID"), "env", "-")); err == nil {
+		t.Error("env missing with auth: env and run: container: parseSettings took it")
+	}
+	// env names take a value only with auth: env.
+	if _, err := parseSettings(scope, with(syncingContainer(), "env", "AWS_ACCESS_KEY_ID")); err == nil {
+		t.Error("env with auth: ssh-agent: parseSettings took it")
+	}
+	if _, err := parseSettings(scope, with(plainContainer(), "env", "AWS_ACCESS_KEY_ID")); err == nil {
+		t.Error("env in an entry that does not sync: parseSettings took it")
+	}
+}
+
+func TestParseSettingsEnvNames(t *testing.T) {
+	_, _, scope := places(t)
+	s, err := parseSettings(scope, envContainer("AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.auth != "env" {
+		t.Errorf("auth %q", s.auth)
+	}
+	if got := s.envNames(); !slices.Equal(got, []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"}) {
+		t.Errorf("envNames() %v", got)
+	}
+	// A single name, and a name with a digit and an underscore first.
+	s, err = parseSettings(scope, envContainer("_TOKEN_1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s.envNames(); !slices.Equal(got, []string{"_TOKEN_1"}) {
+		t.Errorf("envNames() %v", got)
+	}
+}
+
+func TestParseSettingsNoneHostOnly(t *testing.T) {
+	_, _, scope := places(t)
+	if _, err := parseSettings(scope, with(map[string]string{
+		"run": "container", "image": testImage, "remote": testCredsRemote, "auth": "none",
+	}, "sync", "yes")); err == nil {
+		t.Error("auth: none with run: container: parseSettings took it")
+	}
+	if _, err := parseSettings(scope, with(map[string]string{
+		"run": "container", "image": testImage, "remote": testCredsRemote, "auth": "none", "socket": testSocket,
+	}, "sync", "yes")); err == nil {
+		t.Error("auth: none with a socket: parseSettings took it")
+	}
+	s, err := parseSettings(scope, map[string]string{
+		"run": "host", "sync": "yes", "remote": testCredsRemote, "auth": "none",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.auth != "none" || !s.sync || s.container {
+		t.Errorf("got %+v", s)
+	}
+}
+
+func TestJudgePlacesCredsInsideScope(t *testing.T) {
+	root, _, scope := places(t)
+	for _, creds := range []string{scope + "/.dolt", scope} {
+		if _, err := parseSettings(scope, credsContainer(creds)); err == nil ||
+			!strings.Contains(err.Error(), "the setting creds lies inside the scope folder") {
+			t.Errorf("creds %s: got %v", creds, err)
+		}
+	}
+	// A link in the scope folder is one that a container can point anywhere.
+	link(t, scope, root+"/link")
+	if _, err := parseSettings(scope, credsContainer(root+"/link/.dolt")); err == nil ||
+		!strings.Contains(err.Error(), "the setting creds lies inside the scope folder") {
+		t.Errorf("creds through a link: got %v", err)
+	}
+	// A neighbour is fine.
+	if _, err := parseSettings(scope, credsContainer(scope+"2/.dolt")); err != nil {
+		t.Errorf("neighbour: %v", err)
+	}
 }
 
 // A relative SSH_AUTH_SOCK names a socket too.

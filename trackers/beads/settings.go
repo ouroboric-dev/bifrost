@@ -26,7 +26,10 @@ type settings struct {
 	pullAfter          time.Duration
 	remote, socket     string
 	fingerprint        string
-	dir                string // the scope folder with its links resolved, when the entry has settings
+	auth               string   // how a sync reaches the remote: ssh-agent, creds, env or none
+	creds              string   // the absolute path of the folder that holds the credentials, for auth: creds
+	env                []string // the names of the variables that hold the credentials, for auth: env
+	dir                string   // the scope folder with its links resolved, when the entry has settings
 }
 
 const (
@@ -36,9 +39,10 @@ const (
 )
 
 var (
-	settingNames = []string{"run", "image", "name", "actor", "sync", "remote", "pull_after", "socket", "fingerprint"}
+	settingNames = []string{"run", "image", "name", "actor", "sync", "remote", "pull_after", "socket", "fingerprint", "auth", "creds", "env"}
 	namePattern  = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
 	printPattern = regexp.MustCompile(`^SHA256:[A-Za-z0-9+/]{43}$`)
+	envPattern   = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
 )
 
 // What a setting that is missing takes.
@@ -47,6 +51,8 @@ var takes = map[string]string{
 	"remote":      "the address of the one remote",
 	"socket":      "the absolute path of the SSH agent's socket",
 	"fingerprint": "the fingerprint of the one key that the agent may hold",
+	"creds":       "the absolute path of the folder that holds the credentials",
+	"env":         "the names of the variables that hold the credentials, comma-separated",
 }
 
 // parseSettings reads the settings of an entry for the scope folder scope. It refuses a setting or a place that the
@@ -133,15 +139,27 @@ func (s *settings) parseSync(in map[string]string) error {
 		s.sync = v == "yes"
 	}
 	if !s.sync {
-		for _, k := range []string{"remote", "pull_after", "socket", "fingerprint"} {
+		for _, k := range []string{"remote", "pull_after", "socket", "fingerprint", "auth", "creds", "env"} {
 			if _, ok := in[k]; ok {
 				return fmt.Errorf("the setting %s takes a value only in an entry that syncs", k)
 			}
 		}
 		return nil
 	}
+	if err := s.parseAuth(in); err != nil {
+		return err
+	}
 	if s.container {
-		for _, k := range []string{"remote", "socket", "fingerprint"} {
+		required := []string{"remote"}
+		switch s.auth {
+		case "ssh-agent":
+			required = append(required, "socket", "fingerprint")
+		case "creds":
+			required = append(required, "creds")
+		case "env":
+			required = append(required, "env")
+		}
+		for _, k := range required {
 			if _, ok := in[k]; !ok {
 				return missing(k)
 			}
@@ -163,19 +181,98 @@ func (s *settings) parseSync(in map[string]string) error {
 		}
 		s.pullAfter = d
 	}
-	if v, ok := in["socket"]; ok {
-		if !plainPath(v) {
-			return badSocket()
+	switch s.auth {
+	case "ssh-agent":
+		if v, ok := in["socket"]; ok {
+			if !plainPath(v) {
+				return badSocket()
+			}
+			s.socket = v
 		}
-		s.socket = v
-	}
-	if v, ok := in["fingerprint"]; ok {
-		if !printPattern.MatchString(v) {
-			return errors.New("the setting fingerprint takes the fingerprint of the key, SHA256: first, as ssh-keygen -lf prints it")
+		if v, ok := in["fingerprint"]; ok {
+			if !printPattern.MatchString(v) {
+				return errors.New("the setting fingerprint takes the fingerprint of the key, SHA256: first, as ssh-keygen -lf prints it")
+			}
+			s.fingerprint = v
 		}
-		s.fingerprint = v
+	case "creds":
+		if v, ok := in["creds"]; ok {
+			if !plainPath(v) {
+				return badCreds()
+			}
+			s.creds = v
+		}
+	case "env":
+		if v, ok := in["env"]; ok {
+			names, err := parseEnvNames(v)
+			if err != nil {
+				return err
+			}
+			s.env = names
+		}
 	}
 	return nil
+}
+
+// parseAuth sets the way a sync reaches the remote, ssh-agent when the setting is absent, and refuses a setting that
+// belongs to another way. No refusal prints a value.
+func (s *settings) parseAuth(in map[string]string) error {
+	s.auth = "ssh-agent"
+	if v, ok := in["auth"]; ok {
+		switch v {
+		case "ssh-agent", "creds", "env", "none":
+			s.auth = v
+		default:
+			return errors.New("the setting auth takes ssh-agent, creds, env or none")
+		}
+	}
+	if s.auth == "none" && s.container {
+		return errors.New("the setting auth: none takes a value only with run: host")
+	}
+	for _, k := range []string{"socket", "fingerprint", "creds", "env"} {
+		if _, ok := in[k]; !ok {
+			continue
+		}
+		want := ""
+		switch k {
+		case "socket", "fingerprint":
+			want = "ssh-agent"
+		case "creds":
+			want = "creds"
+		case "env":
+			want = "env"
+		}
+		if s.auth != want {
+			return fmt.Errorf("the setting %s takes a value only with auth: %s", k, want)
+		}
+	}
+	return nil
+}
+
+// parseEnvNames parses the comma-separated names of the setting env. A name is a variable's name alone: no value, no
+// control character, no duplicate. No refusal prints a value.
+func parseEnvNames(v string) ([]string, error) {
+	if strings.ContainsFunc(v, isControl) {
+		return nil, errors.New("the setting env takes names with no control character")
+	}
+	names := strings.Split(v, ",")
+	seen := map[string]bool{}
+	for _, name := range names {
+		if !envPattern.MatchString(name) || seen[name] {
+			return nil, errors.New("the setting env takes the names of variables, comma-separated, each with an upper letter or _ first and upper letters, digits and _ after it")
+		}
+		seen[name] = true
+	}
+	return names, nil
+}
+
+// envNames returns the names of the variables that hold the credentials, as the setting env named them.
+func (s settings) envNames() []string {
+	return slices.Clone(s.env)
+}
+
+func badCreds() error {
+	return errors.New("the setting creds takes an absolute path with no : and no line break")
 }
 
 // holdsPassword reports user:word@ in an address. It takes all that stands before the last @ for the user, so that a
@@ -228,6 +325,23 @@ func (s *settings) judgePlaces(scope string) error {
 			}
 		}
 		s.socket = socket
+	}
+
+	if s.creds != "" {
+		creds, credsVia, err := resolve(s.creds)
+		if err != nil {
+			return fmt.Errorf("the creds' path cannot be resolved: %w", err)
+		}
+		if !plainPath(creds) {
+			return badCreds()
+		}
+		// A link in the scope folder is one that a container can point anywhere.
+		for _, p := range append(credsVia, creds) {
+			if within(p, dir) {
+				return errors.New("the setting creds lies inside the scope folder, which every container has")
+			}
+		}
+		s.creds = creds
 	}
 
 	home := os.Getenv("HOME")
