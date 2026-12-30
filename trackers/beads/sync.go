@@ -108,7 +108,8 @@ func (r *runner) pull() *bdFailure {
 	return r.fetch()
 }
 
-// ready checks, before a sync in containers, what needs none: the database, the engine, the image and the agent.
+// ready checks, before a sync in containers, what needs none: the database, the engine and the image, and the agent
+// when the entry reaches the remote through it.
 func (r *runner) ready() *bdFailure {
 	if !r.s.container {
 		return nil
@@ -116,8 +117,10 @@ func (r *runner) ready() *bdFailure {
 	if fail := r.check(); fail != nil {
 		return fail
 	}
-	if fail := r.agent(); fail != nil {
-		return &bdFailure{msg: fail.msg + nothing}
+	if r.s.auth == "ssh-agent" || r.s.auth == "" {
+		if fail := r.agent(); fail != nil {
+			return &bdFailure{msg: fail.msg + nothing}
+		}
 	}
 	return nil
 }

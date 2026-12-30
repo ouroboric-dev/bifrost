@@ -995,7 +995,7 @@ func TestScriptVersion(t *testing.T) {
 	t.Setenv("HOME", "")
 	var out, errb bytes.Buffer
 	code := beads.Script([]string{"version"}, iotest.ErrReader(errors.New("standard input was read")), &out, &errb)
-	if code != 0 || out.String() != "bifrost-beads 1\n" || errb.String() != "" {
+	if code != 0 || out.String() != "bifrost-beads 2\n" || errb.String() != "" {
 		t.Errorf("code %d, out %q, err %q", code, out.String(), errb.String())
 	}
 	if got := w.runs(t); len(got) != 0 {

@@ -194,7 +194,7 @@ func (r *runner) exec(end time.Time, sh shape, args []string) bdRun {
 	ctx, cancel := context.WithDeadline(r.base(), end)
 	defer cancel()
 	var env []string
-	if sh == syncing && r.s.socket != "" {
+	if sh == syncing && (r.s.auth == "ssh-agent" || r.s.auth == "") && r.s.socket != "" {
 		env = []string{"SSH_AUTH_SOCK=" + r.s.socket}
 	}
 	late := "bd did not answer in time"

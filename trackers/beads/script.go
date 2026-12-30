@@ -39,8 +39,9 @@ const secondLook = time.Second
 const longestLimit = 24 * 60 * 60
 
 // ScriptInterface is the number that "bifrost-beads version" prints. It goes up when a script would need a newer
-// program, or when a check of a sync gets stricter.
-const ScriptInterface = 1
+// program, or when a check of a sync gets stricter. Two: the settings auth, creds and env name how a sync reaches
+// the remote, and a script that sets them needs a program that takes them.
+const ScriptInterface = 2
 
 // The exit codes of the program's own. bd's own pass through, and podman's 125 to 127 for a container that failed.
 const (
@@ -335,7 +336,7 @@ func (c *command) bootstrap() (int, error) {
 	}
 	if r.s.container {
 		fail := r.engine()
-		if fail == nil {
+		if fail == nil && (r.s.auth == "ssh-agent" || r.s.auth == "") {
 			fail = r.agent()
 		}
 		if fail != nil {
@@ -585,7 +586,11 @@ func (c *command) pass(sh shape) (int, error) {
 	if r.s.container {
 		name = containerName(r.s.name)
 		cmd = exec.Command(r.podman, containerArgs(r.s, r.s.dir, sh, name, input, c.limit, c.bd)...) //nolint:gosec // path from LookPath("podman"); no shell
-		cmd.Env = podmanEnv()
+		var extra []string
+		if sh == syncing {
+			extra = r.s.envNames()
+		}
+		cmd.Env = podmanEnv(extra)
 	} else {
 		path, err := exec.LookPath("bd")
 		if err != nil {
@@ -593,7 +598,7 @@ func (c *command) pass(sh shape) (int, error) {
 		}
 		cmd = exec.Command(path, c.bd...) //nolint:gosec // the operator's own command line, with no shell
 		cmd.Dir, cmd.Env = r.s.dir, bdEnv(r.s.dir)
-		if sh == syncing && r.s.socket != "" {
+		if sh == syncing && (r.s.auth == "ssh-agent" || r.s.auth == "") && r.s.socket != "" {
 			cmd.Env = append(cmd.Env, "SSH_AUTH_SOCK="+r.s.socket)
 		}
 	}

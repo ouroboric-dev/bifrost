@@ -136,6 +136,66 @@ func TestContainerArguments(t *testing.T) {
 	}
 }
 
+func hasPair(args []string, first, second string) bool {
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == first && args[i+1] == second {
+			return true
+		}
+	}
+	return false
+}
+
+func TestContainerArgsCredsMount(t *testing.T) {
+	s := settings{container: true, image: testImage, name: "word", actor: "Ada the agent", auth: "creds", creds: testCredsPath}
+	got := containerArgs(s, "/srv/t", syncing, "word-bd-1", false, 7, []string{"--json", "list"})
+	if !hasPair(got, "-v", testCredsPath+":/tmp/.dolt:ro,z") {
+		t.Errorf("no read-only creds mount: %q", got)
+	}
+	if slices.Contains(got, "SSH_AUTH_SOCK=/agent.sock") || slices.Contains(got, ": /agent.sock") {
+		t.Errorf("a creds container has the agent's socket: %q", got)
+	}
+	for _, a := range got {
+		if strings.Contains(a, "/agent.sock") {
+			t.Errorf("a creds container has the agent's socket: %q", got)
+		}
+	}
+	if slices.Contains(got, "--network") {
+		t.Errorf("a syncing container has no network: %q", got)
+	}
+}
+
+func TestContainerArgsEnvPassThrough(t *testing.T) {
+	s := settings{
+		container: true, image: testImage, name: "word", actor: "Ada the agent",
+		auth: "env", env: []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"},
+	}
+	got := containerArgs(s, "/srv/t", syncing, "word-bd-1", false, 7, []string{"--json", "list"})
+	for _, name := range []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"} {
+		if !hasPair(got, "-e", name) {
+			t.Errorf("no -e %s: %q", name, got)
+		}
+	}
+	for _, a := range got {
+		if strings.Contains(a, "SSH_AUTH_SOCK") || strings.Contains(a, "/agent.sock") {
+			t.Errorf("an env container has the agent's socket: %q", got)
+		}
+	}
+	// The names go to podman only when they are named extra, never by the allowlist.
+	t.Setenv("AWS_ACCESS_KEY_ID", "not-a-real-value")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "not-a-real-value")
+	if got := podmanEnv(nil); slices.ContainsFunc(got, func(kv string) bool {
+		return strings.HasPrefix(kv, "AWS_")
+	}) {
+		t.Errorf("podmanEnv(nil) leaks AWS_*: %v", got)
+	}
+	gotEnv := podmanEnv([]string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"})
+	for _, want := range []string{"AWS_ACCESS_KEY_ID=not-a-real-value", "AWS_SECRET_ACCESS_KEY=not-a-real-value"} {
+		if !slices.Contains(gotEnv, want) {
+			t.Errorf("podmanEnv(extra) misses %s: %v", want, gotEnv)
+		}
+	}
+}
+
 // The containers of a request have the arguments of the plain shape, each a name of its own.
 func TestContainerOfARequest(t *testing.T) {
 	dir := fakeEngine(t)
