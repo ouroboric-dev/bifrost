@@ -222,7 +222,13 @@ func TestScriptBd(t *testing.T) {
 			t.Errorf("%s: code %d, out %q, %q", arg, code, out, got)
 		}
 	}
-	for _, arg := range []string{"a-", "--x=-y"} {
+	// comment --stdin reads its text from standard input, so the container runs with -i and bd sees the piped text.
+	code, out, _ = script(w.args("bd", "--", "--json", "comment", "bd-1", "--stdin"), "the text")
+	if got := w.runs(t); code != 0 || out != "the text" || len(got) != 1 || !slices.Contains(got[0], "-i") ||
+		bdArgs(got[0]) != "--json comment bd-1 --stdin" {
+		t.Errorf("comment --stdin: code %d, out %q, %q", code, out, got)
+	}
+	for _, arg := range []string{"a-", "--x=-y", "--stdin=x"} {
 		_, _, _ = script(w.args("bd", "--", "--json", "create", arg), "the text")
 		if got := w.runs(t); len(got) != 1 || slices.Contains(got[0], "-i") {
 			t.Errorf("%s: %q", arg, got)

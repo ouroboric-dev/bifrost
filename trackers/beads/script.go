@@ -579,7 +579,7 @@ func (c *command) runBD() (int, error) {
 // pass runs bd, which it does not end itself, in the shape sh, its output and its exit code passed through.
 func (c *command) pass(sh shape) (int, error) {
 	r := c.r
-	input := slices.ContainsFunc(c.bd, func(a string) bool { return a == "-" || strings.HasSuffix(a, "=-") })
+	input := slices.ContainsFunc(c.bd, func(a string) bool { return a == "-" || a == "--stdin" || strings.HasSuffix(a, "=-") })
 	var cmd *exec.Cmd
 	name := ""
 	if r.s.container {

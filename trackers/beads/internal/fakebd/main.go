@@ -196,7 +196,7 @@ func run(args []string) int {
 		return fail(1, "Error: the database does not parse: %v", err)
 	}
 	// An argument that asks for standard input: it is printed, and nothing else is done.
-	if slices.ContainsFunc(args, func(a string) bool { return a == "-" || strings.HasSuffix(a, "=-") }) {
+	if slices.ContainsFunc(args, func(a string) bool { return a == "-" || a == "--stdin" || strings.HasSuffix(a, "=-") }) {
 		if _, err := io.Copy(os.Stdout, os.Stdin); err != nil {
 			return fail(1, "Error: %v", err)
 		}
